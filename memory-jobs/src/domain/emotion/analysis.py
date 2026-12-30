@@ -5,22 +5,25 @@ import statistics
 from typing import Any
 
 from src.domain.shared.emotion_vocabulary import (
-    EMOTION_CODES,
-    NEGATIVE_EMOTIONS,
-    POSITIVE_EMOTIONS,
-    emotion_valence,
+    PRIMARY_EMOTION_CODES,
+    primary_of,
+    primary_polarity,
 )
 
 logger = logging.getLogger(__name__)
 
 
 class EmotionAnalysis:
+    @staticmethod
+    def _polarities(emotions: list[dict[str, Any]]) -> list[str | None]:
+        """每条记录按其一级分类的极性归类；未识别返回 None，不参与任何一边。"""
+        return [primary_polarity(e.get("emotion_type")) for e in emotions]
+
     def _calculate_positivity_rate(self, emotions: list[dict[str, Any]]) -> dict[str, Any]:
-        positive_count = sum(1 for e in emotions if e.get("emotion_type") in POSITIVE_EMOTIONS)
-        negative_count = sum(1 for e in emotions if e.get("emotion_type") in NEGATIVE_EMOTIONS)
-        neutral_count = sum(
-            1 for e in emotions if emotion_valence(e.get("emotion_type")) == "neutral"
-        )
+        polarities = self._polarities(emotions)
+        positive_count = sum(1 for polarity in polarities if polarity == "positive")
+        negative_count = sum(1 for polarity in polarities if polarity == "negative")
+        neutral_count = sum(1 for polarity in polarities if polarity == "neutral")
         total_non_neutral = positive_count + negative_count
         if total_non_neutral > 0:
             score = positive_count / total_non_neutral * 100
@@ -64,14 +67,13 @@ class EmotionAnalysis:
     def _calculate_resilience(self, emotions: list[dict[str, Any]]) -> dict[str, Any]:
         recovery_count = 0
         negative_count = 0
-        for i in range(len(emotions)):
-            current_emotion = emotions[i].get("emotion_type")
-            if current_emotion in NEGATIVE_EMOTIONS:
-                negative_count += 1
-                if i + 1 < len(emotions):
-                    next_emotion = emotions[i + 1].get("emotion_type")
-                    if next_emotion in POSITIVE_EMOTIONS:
-                        recovery_count += 1
+        polarities = self._polarities(emotions)
+        for i, polarity in enumerate(polarities):
+            if polarity != "negative":
+                continue
+            negative_count += 1
+            if i + 1 < len(polarities) and polarities[i + 1] == "positive":
+                recovery_count += 1
         if negative_count > 0:
             recovery_rate = recovery_count / negative_count
             score = recovery_rate * 100
@@ -84,13 +86,13 @@ class EmotionAnalysis:
         return {"score": round(score, 2), "recovery_rate": round(recovery_rate, 3)}
 
     def analyze_patterns(self, emotions: list[dict[str, Any]]) -> dict[str, Any]:
+        emotions = [row for row in emotions if primary_of(row.get("emotion_type"))]
         negative_emotion_counts = {}
         for emotion in emotions:
-            emotion_type = emotion.get("emotion_type")
-            if emotion_type in NEGATIVE_EMOTIONS:
-                negative_emotion_counts[emotion_type] = (
-                    negative_emotion_counts.get(emotion_type, 0) + 1
-                )
+            if primary_polarity(emotion.get("emotion_type")) != "negative":
+                continue
+            primary = primary_of(emotion.get("emotion_type"))
+            negative_emotion_counts[primary] = negative_emotion_counts.get(primary, 0) + 1
         dominant_negative_emotion = None
         if negative_emotion_counts:
             dominant_negative_emotion = max(
@@ -98,7 +100,7 @@ class EmotionAnalysis:
             )
         high_intensity_emotions = [
             {
-                "type": e.get("emotion_type"),
+                "type": primary_of(e.get("emotion_type")),
                 "intensity": e.get("emotion_intensity"),
                 "created_at": e.get("created_at"),
             }
@@ -243,6 +245,7 @@ class EmotionAnalysis:
         return {"health_summary": summary, "suggestions": suggestions}
 
     def health(self, emotions, time_range):
+        emotions = [row for row in emotions if primary_of(row.get("emotion_type"))]
         if not emotions:
             return {
                 "health_score": None,
@@ -279,7 +282,8 @@ class EmotionAnalysis:
                 "resilience": recovery,
             },
             "emotion_distribution": {
-                code: sum(row["emotion_type"] == code for row in emotions) for code in EMOTION_CODES
+                code: sum(1 for row in emotions if primary_of(row["emotion_type"]) == code)
+                for code in PRIMARY_EMOTION_CODES
             },
             "time_range": time_range,
         }

@@ -30,11 +30,6 @@ async def _stub_endpoints_enabled() -> None:
         raise HTTPException(status_code=404, detail="not found")
 
 
-@router.get("/healthz")
-async def healthz():
-    return {"status": "ok"}
-
-
 @router.get("/metrics")
 async def metrics():
     """Prometheus scrape endpoint (counters only, no business data).

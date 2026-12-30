@@ -15,7 +15,6 @@
       { "path": "/orders", "element": "OrderHistory" },
       { "path": "/skills", "element": "Skills" },
       { "path": "/account", "element": "Account" },
-      { "path": "/ontology", "element": "Ontology" },
       { "path": "/no-permission", "element": "NoPermission" }
     ]
   },
@@ -35,15 +34,16 @@
       { "path": "/knowledge-base", "element": "KnowledgeBase" },
       { "path": "/knowledge-base/:knowledgeBaseId/private", "element": "Private" },
       { "path": "/knowledge-base/:knowledgeBaseId/share", "element": "Share" },
-      { "path": "/knowledge-base/:knowledgeBaseId/DocumentDetails", "element": "DocumentDetails" },
       { "path": "/api-key", "element": "ApiKeyManagement" },
       { "path": "/emotion-engine/:id", "element": "EmotionEngine" },
       { "path": "/reflection-engine/:id", "element": "SelfReflectionEngine" },
       { "path": "/space-config", "element": "SpaceConfig" },
       { "path": "/prompt", "element": "Prompt" },
       { "path": "/prompt/history", "element": "PromptHistory" },
+      { "path": "/prompt-tuning", "element": "PromptTuning" },
       { "path": "/brain-memory", "element": "BrainMemory" },
-      { "path": "/no-permission", "element": "NoPermission" },
+      { "path": "/ontology", "element": "Ontology" },
+      { "path": "/no-permission-space", "element": "NoPermission" },
       { "path": "/*", "element": "NotFound" }
     ]
   },

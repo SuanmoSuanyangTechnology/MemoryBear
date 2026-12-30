@@ -14,12 +14,14 @@ import MoreDropdown from '@/components/MoreDropdown';
 import OverflowTags from '@/components/OverflowTags';
 import Tag from '@/components/Tag';
 import { Row, Col } from 'antd';
+import { usePermission } from '@/hooks/usePermission';
 
 const Workflow: React.FC<{ getStatusTag: (status: string) => ReactNode; keyword?: string }> = ({
   getStatusTag,
   keyword,
 }) => {
   const { t } = useTranslation();
+  const { hasAction } = usePermission();
   const { loading, data, getData } = useToolList<WorkflowToolItem>({
     toolType: 'workflow',
     keyword,
@@ -65,15 +67,15 @@ const Workflow: React.FC<{ getStatusTag: (status: string) => ReactNode; keyword?
                   )}
                   <MoreDropdown
                     items={[
-                      {
+                      ...(hasAction('business.resources:tool:update') ? [{
                         key: 'edit',
                         icon: (
                           <div className="rb:size-4 rb:bg-cover rb:cursor-pointer rb:bg-[url('@/assets/images/common/edit_bold.svg')]" />
                         ),
                         label: t('common.edit'),
                         onClick: () => handleEdit(item),
-                      },
-                      {
+                      }] : []),
+                      ...(hasAction('business.resources:tool:delete') ? [{
                         key: 'delete',
                         danger: true,
                         icon: (
@@ -81,7 +83,7 @@ const Workflow: React.FC<{ getStatusTag: (status: string) => ReactNode; keyword?
                         ),
                         label: t('common.delete'),
                         onClick: () => handleDelete(item),
-                      },
+                      }] : []),
                     ]}
                   />
                 </Flex>
@@ -93,8 +95,8 @@ const Workflow: React.FC<{ getStatusTag: (status: string) => ReactNode; keyword?
       <PublishAsToolModal ref={publishAsToolModalRef} refresh={getData} />
       <WorkflowDetailModal
         ref={workflowDetailModalRef}
-        onEdit={handleEdit}
-        onDelete={handleDelete}
+        onEdit={hasAction('business.resources:tool:update') ? handleEdit : undefined}
+        onDelete={hasAction('business.resources:tool:delete') ? handleDelete : undefined}
         getStatusTag={getStatusTag}
       />
     </>

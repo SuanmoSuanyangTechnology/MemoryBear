@@ -1,10 +1,10 @@
-"""正写继承快写 BERT 情绪（D1/D2）。
+"""正写继承快写情绪（D1/D2）。
 
 正写不再调用 LLM 提取 Statement 情绪，而是按 ``StatementNode.chunk_id → ChunkNode.dialog_id → Dialogue.id``
 找到同一条 user 消息的快写 Dialogue，继承其 ``emotion / emotion_score``：
 
-- 类型：``normalize_emotion_type(Dialogue.emotion)``（10 类 code，旧值按映射归一化）；
-- 强度：BERT score，clamp 到 [0, 1] 后保留 4 位小数；``neutral`` 强度记 0.0；
+- 类型：``normalize_emotion_leaf(Dialogue.emotion)``（叶子编码，旧值按映射归一化）；
+- 强度：``Dialogue.emotion_score`` 限制在 [0, 1] 后保留 4 位小数。``neutral`` 强度记 0.0。
 - 关键词：按各自 Statement 原文从词典匹配（≤3 个，必须出现在原文中）；
 - subject 固定 ``self``，target 为 None。
 
@@ -30,8 +30,9 @@ import logging
 import math
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Awaitable, Callable, Mapping, Optional, Protocol, Sequence
+from redbear_model.emotion.contracts import normalize_emotion_leaf
 
-from app.core.memory.emotion.emotion_buckets import match_emotion_keywords, normalize_emotion_type
+from app.core.memory.emotion.emotion_buckets import match_emotion_keywords
 from app.core.memory.utils.dialogue_id_utils import DIALOGUE_ID_PREFIX
 
 if TYPE_CHECKING:
@@ -76,7 +77,7 @@ class InheritanceReport:
         dialogue_ids: 参与继承的 Dialogue id（已排序）
         missing_reason: None / "timeout" / "query_error" / "not_found" / "superseded_by_normal" /
             "emotion_null" / "invalid_value" / "unmapped"；只由 ``WritePipeline._inherit_fast_write_emotion``
-            按优先级计算。``emotion_null`` 仅指 fast 节点但 BERT 情绪为空
+            按优先级计算。``emotion_null`` 指 fast 节点的情绪编码为空
         fast_count: 查到的 fast Dialogue 数
         superseded_count: 节点存在但非 fast（已被正写接管）的 Dialogue 数
         not_found_count: 查询时尚未落库（或因查询异常未能确认）的 Dialogue 数
@@ -131,13 +132,13 @@ def build_inherited_emotion(emotion: object, score: object) -> Optional[Inherite
 
     Args:
         emotion: ``Dialogue.emotion`` 原值。
-        score: ``Dialogue.emotion_score`` 原值（BERT 分类概率）。
+        score: ``Dialogue.emotion_score`` 中保存的分类置信度。
 
     Returns:
         ``emotion`` 归一化失败（None、未知值、非 str）时返回 None。``neutral`` 的强度固定为 0.0；
         其他类别 score 为 None / 非数值 / NaN 时强度为 None，否则 clamp 到 [0, 1] 后 round 4 位。
     """
-    code = normalize_emotion_type(emotion)
+    code = normalize_emotion_leaf(emotion)
     if code is None:
         return None
     if code == _NEUTRAL_CODE:
@@ -235,13 +236,13 @@ def should_backfill_on_fast_side(state: Any, emotion: object, emotion_score: obj
     """快写提交后是否需要补写 Statement 情绪。
 
     条件与 ``DIALOGUE_NODE_SAVE`` 中迟到快写补 Dialogue 情绪的条件等价：节点在本次写入前已是 normal
-    （正写先到、Statement 已提交）、节点当时还没有情绪、本次 BERT 情绪成对非空。``prev_emotion`` 非空只出现在
+    （正写先到、Statement 已提交）、节点当时还没有情绪、本次情绪编码和分数齐全。``prev_emotion`` 非空只出现在
     快写重复投递或旧内容残留情绪（已知遗留：id 无内容哈希，分不清新旧内容），此时跳过更安全。
 
     Args:
         state: ``GraphWriteResult.dialogue_states`` 中本 Dialogue 的写入前状态（可为 None）。
-        emotion: 本次快写的 BERT 情绪。
-        emotion_score: 本次快写的 BERT 分数。
+        emotion: 本次快写的情绪编码。
+        emotion_score: 本次快写的分类置信度。
 
     Returns:
         是否调用 ``backfill_statement_emotions``。
@@ -249,7 +250,7 @@ def should_backfill_on_fast_side(state: Any, emotion: object, emotion_score: obj
     return (
         state is not None
         and getattr(state, "prev_write_mode", None) == NORMAL_WRITE_MODE
-        and getattr(state, "prev_emotion", None) is None
+        and (state.prev_emotion is None or state.prev_emotion_score is None)
         and emotion is not None
         and emotion_score is not None
     )
@@ -313,7 +314,7 @@ async def backfill_statement_emotions(
     source: str,
     outbox_repository: Optional[OutboxRepository] = None,
 ) -> int:
-    """把快写 BERT 情绪补写到某 Dialogue 下尚无情绪的 user Statement（握手补写，只补空、不覆盖）。
+    """把快写情绪补写到某 Dialogue 下尚无情绪的 user Statement（握手补写，只补空、不覆盖）。
 
     在一个写事务里先读候选（``Chunk {dialog_id}-[:CONTAINS]->Statement``，按 ``end_user_id`` 隔离），
     按各自原文用 ``build_statement_emotion_fields`` 计算情绪，再 UNWIND 批量写入（写时加锁后再判一次
@@ -323,8 +324,8 @@ async def backfill_statement_emotions(
         connector: 提供 ``execute_write_transaction`` 的 Neo4j 连接。
         end_user_id: 终端用户 ID（租户隔离）。
         dialogue_id: Dialogue id。
-        emotion: 快写 BERT 情绪原值。
-        emotion_score: 快写 BERT 分数原值。
+        emotion: 快写情绪原值。
+        emotion_score: 快写情绪分数原值。
         source: ``BACKFILL_SOURCE_FAST_SIDE`` / ``BACKFILL_SOURCE_NORMAL_SIDE``，只用于日志。
         outbox_repository: 可选 outbox 仓储（测试注入）；None 时由 ``enqueue_events`` 自行创建。
 

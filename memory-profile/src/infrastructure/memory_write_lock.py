@@ -1,8 +1,8 @@
 """Cross-service per-user write locks for the migrated end-user merge.
 
 ``RedisFairLock`` lives in the shared task-bridge SDK; only the client differs.
-The lock must use the API's Celery-backend DB (``REDIS_DB_CELERY_BACKEND``) so
-API and memory-jobs writers contend on the same ``memory_write:<id>`` key.
+The lock uses the business DB (``REDIS_DB``) so memory-profile, memory-jobs and
+API write/delete paths contend on the same ``memory_write:<id>`` key.
 """
 
 from __future__ import annotations
@@ -38,6 +38,7 @@ def _sync_client(url: str, pid: int) -> Redis:
         decode_responses=True,
         socket_timeout=10,
         socket_connect_timeout=5,
+        protocol=2,
     )
 
 

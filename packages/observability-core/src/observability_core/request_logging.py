@@ -277,12 +277,15 @@ def log_request_failure(
         request.state.failure_logging_error = type(error).__name__
 
 
-def _trace_id(scope: Scope) -> str:
+def _scope_state(scope: Scope) -> dict:
     state = scope.get("state")
-    if isinstance(state, dict):
-        value = state.get("trace_id")
-        if isinstance(value, str) and value:
-            return value
+    return state if isinstance(state, dict) else {}
+
+
+def _trace_id(scope: Scope) -> str:
+    value = _scope_state(scope).get("trace_id")
+    if isinstance(value, str) and value:
+        return value
     return "<unresolved>"
 
 
@@ -325,7 +328,7 @@ class RequestLoggingMiddleware:
         )
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
-        if scope["type"] != "http" or scope.get("path") in self.skip_paths:
+        if scope["type"] != "http" or scope.get("_p0_probe") or scope.get("path") in self.skip_paths:
             await self.app(scope, receive, send)
             return
 
@@ -356,7 +359,7 @@ class RequestLoggingMiddleware:
             raise
         except Exception as exc:
             completion = "error"
-            reported = scope.get("state", {}).get("app_logged_exception_ids", ())
+            reported = _scope_state(scope).get("app_logged_exception_ids", ())
             if id(exc) not in reported:
                 unreported_error = exc
             raise
@@ -369,7 +372,8 @@ class RequestLoggingMiddleware:
                 final_status = 0
             duration_ms = max(0, (time.perf_counter_ns() - started_at) // 1_000_000)
             trace_id = _trace_id(scope)
-            failure = scope.get("state", {}).get("app_failure")
+            state = _scope_state(scope)
+            failure = state.get("app_failure")
             transport_nodes = _exception_nodes(unreported_error)
             sensitive_transport = len(transport_nodes) >= MAX_FAILURE_FIELDS or any(
                 _sensitive_exception(item) for item in transport_nodes
@@ -389,34 +393,36 @@ class RequestLoggingMiddleware:
             level = _completion_level(final_status, completion)
             if failure:
                 level = max(level, logging.WARNING)
+            # The metrics layer can mark the scope after the outer logger enters.
             try:
-                logger.log(
-                    level,
-                    self._log_template,
-                    self.service_name,
-                    trace_id,
-                    scope.get("method", "<unknown>"),
-                    request_route_template(scope),
-                    final_status,
-                    duration_ms,
-                    response_bytes,
-                    completion,
-                    *(headers.get(header_name) for _, header_name in self.identity_fields),
-                    outcome,
-                    failure.get("response_code") if failure else None,
-                    failure.get("error_code") if failure else None,
-                    failure.get("message") if failure else None,
-                    scope.get("state", {}).get("failure_logging_error"),
-                    transport_diagnostics,
-                    exc_info=(
-                        type(unreported_error),
-                        unreported_error,
-                        unreported_error.__traceback__,
+                if not scope.get('_p0_probe'):
+                    logger.log(
+                        level,
+                        self._log_template,
+                        self.service_name,
+                        trace_id,
+                        scope.get("method", "<unknown>"),
+                        request_route_template(scope),
+                        final_status,
+                        duration_ms,
+                        response_bytes,
+                        completion,
+                        *(headers.get(header_name) for _, header_name in self.identity_fields),
+                        outcome,
+                        failure.get("response_code") if failure else None,
+                        failure.get("error_code") if failure else None,
+                        failure.get("message") if failure else None,
+                        state.get("failure_logging_error"),
+                        transport_diagnostics,
+                        exc_info=(
+                            type(unreported_error),
+                            unreported_error,
+                            unreported_error.__traceback__,
+                        )
+                        if unreported_error is not None and not bounded_transport
+                        else None,
+                        extra={"trace_id": trace_id, "_completion_trace": True},
                     )
-                    if unreported_error is not None and not bounded_transport
-                    else None,
-                    extra={"trace_id": trace_id},
-                )
             except Exception:
                 pass
 

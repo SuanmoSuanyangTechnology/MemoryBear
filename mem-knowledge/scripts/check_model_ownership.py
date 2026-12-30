@@ -8,9 +8,16 @@ import sys
 from pathlib import Path
 
 EXPECTED_OWNED_TABLES = {
+    "chunks",
+    "qa_settings",
+    "qa_entries",
+    "qa_jobs",
+    "chunk_document_cleanups",
+    "chunk_index_builds",
     "knowledge_parser_configs",
     "document_parser_configs",
     "knowledge_upload_fingerprints",
+    "knowledge_file_cleanups",
     "wiki_faqs",
     "wiki_faq_generation_jobs",
     "wiki_faq_import_jobs",
@@ -22,7 +29,6 @@ EXPECTED_OWNED_TABLES = {
     "wiki_page_links",
     "wiki_document_states",
     "wiki_document_page_tasks",
-
     "knowledges",
     "files",
     "documents",
@@ -39,9 +45,16 @@ EXPECTED_REFERENCE_TABLES = {
 }
 
 OWNED_MODEL_NAMES = {
+    "QAEntry",
+    "QAJob",
+    "QASettings",
+    "Chunk",
+    "ChunkCleanup",
+    "ChunkIndexBuild",
     "KnowledgeParserConfig",
     "DocumentParserConfig",
     "UploadFingerprint",
+    "FileCleanup",
     "WikiFAQ",
     "WikiFAQGenerationJob",
     "WikiFAQImportJob",
@@ -52,7 +65,6 @@ OWNED_MODEL_NAMES = {
     "WikiPageLink",
     "WikiDocumentState",
     "WikiDocumentPageTask",
-
     "Knowledge",
     "File",
     "Document",

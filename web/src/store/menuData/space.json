@@ -15,8 +15,8 @@
       {
         "id": 11,
         "parent": 1,
-        "icon": "rb:bg-[url('@/assets/images/menuNew/dashboard.svg')]",
-        "active_icon": "rb:bg-[url('@/assets/images/menuNew/dashboard_active.svg')]",
+        "icon": "dashboard",
+        "active_icon": "dashboard-active",
         "code": "dashboard",
         "label": "记忆看板",
         "i18nKey": "menu.home",
@@ -30,8 +30,8 @@
       {
         "id": 12,
         "parent": 1,
-        "icon": "rb:bg-[url('@/assets/images/menuNew/application.svg')]",
-        "active_icon": "rb:bg-[url('@/assets/images/menuNew/application_active.svg')]",
+        "icon": "agent",
+        "active_icon": "agent-active",
         "code": "application",
         "label": "Agent 管理",
         "i18nKey": "menu.applicationManagement",
@@ -45,8 +45,8 @@
       {
         "id": 13,
         "parent": 1,
-        "icon": "rb:bg-[url('@/assets/images/menuNew/knowledge.svg')]",
-        "active_icon": "rb:bg-[url('@/assets/images/menuNew/knowledge_active.svg')]",
+        "icon": "knowledge",
+        "active_icon": "knowledge-active",
         "code": "knowledge",
         "label": "知识库",
         "i18nKey": "menu.knowledgeManagement",
@@ -60,8 +60,8 @@
       {
         "id": 14,
         "parent": 1,
-        "icon": "rb:bg-[url('@/assets/images/menuNew/prompt.svg')]",
-        "active_icon": "rb:bg-[url('@/assets/images/menuNew/prompt_active.svg')]",
+        "icon": "prompt",
+        "active_icon": "prompt-active",
         "code": "prompt",
         "label": "提示词",
         "i18nKey": "menu.prompt",
@@ -87,6 +87,21 @@
             "subs": null
           }
         ]
+      },
+      {
+        "id": 15,
+        "parent": 1,
+        "icon": "prompt",
+        "active_icon": "prompt-active",
+        "code": "promptTuning",
+        "label": "提示词调优",
+        "i18nKey": "menu.promptTuning",
+        "path": "/prompt-tuning",
+        "enable": true,
+        "display": true,
+        "level": 2,
+        "sort": 0,
+        "subs": []
       }
     ]
   },
@@ -106,8 +121,8 @@
       {
         "id": 20,
         "parent": 2,
-        "icon": "rb:bg-[url('@/assets/images/menuNew/brainMemory.svg')]",
-        "active_icon": "rb:bg-[url('@/assets/images/menuNew/brainMemory_active.svg')]",
+        "icon": "memory-stream",
+        "active_icon": "memory-stream-active",
         "code": "brainMemory",
         "label": "类脑记忆流",
         "i18nKey": "menu.brainMemory",
@@ -121,8 +136,8 @@
       {
         "id": 21,
         "parent": 2,
-        "icon": "rb:bg-[url('@/assets/images/menuNew/memory.svg')]",
-        "active_icon": "rb:bg-[url('@/assets/images/menuNew/memory_active.svg')]",
+        "icon": "engine",
+        "active_icon": "engine-active",
         "code": "memory",
         "label": "记忆管理",
         "i18nKey": "menu.memoryManagement",
@@ -300,14 +315,40 @@
             "level": 1,
             "sort": 0,
             "subs": null
+          },
+          {
+            "id": 224,
+            "parent": 21,
+            "code": "confidenceEngine",
+            "label": "记忆置信度动态校准引擎",
+            "i18nKey": "menu.confidenceEngine",
+            "path": "/memory-engine/confidence-engine/:id",
+            "enable": true,
+            "display": false,
+            "level": 1,
+            "sort": 0,
+            "subs": null
+          },
+          {
+            "id": 225,
+            "parent": 21,
+            "code": "retrievalEngine",
+            "label": "记忆检索引擎",
+            "i18nKey": "menu.retrievalEngine",
+            "path": "/memory-engine/retrieval-engine/:id",
+            "enable": true,
+            "display": false,
+            "level": 1,
+            "sort": 0,
+            "subs": null
           }
         ]
       },
       {
         "id": 22,
         "parent": 2,
-        "icon": "rb:bg-[url('@/assets/images/menuNew/userMemory.svg')]",
-        "active_icon": "rb:bg-[url('@/assets/images/menuNew/userMemory_active.svg')]",
+        "icon": "memory",
+        "active_icon": "memory-active",
         "code": "userMemory",
         "label": "",
         "i18nKey": "menu.userMemory",
@@ -361,12 +402,27 @@
       {
         "id": 24,
         "parent": 2,
-        "icon": "rb:bg-[url('@/assets/images/menuNew/memoryConversation.svg')]",
-        "active_icon": "rb:bg-[url('@/assets/images/menuNew/memoryConversation_active.svg')]",
+        "icon": "memory-verify",
+        "active_icon": "memory-verify-active",
         "code": "memoryConversation",
         "label": "记忆验证",
         "i18nKey": "menu.memoryConversation",
         "path": "/memory-conversation",
+        "enable": true,
+        "display": true,
+        "level": 2,
+        "sort": 0,
+        "subs": null
+      },
+      {
+        "id": 25,
+        "parent": 2,
+        "icon": "ontology",
+        "active_icon": "ontology-active",
+        "code": "ontology",
+        "label": "本体管理",
+        "i18nKey": "menu.ontology",
+        "path": "/ontology",
         "enable": true,
         "display": true,
         "level": 2,
@@ -391,8 +447,8 @@
       {
         "id": 31,
         "parent": 3,
-        "icon": "rb:bg-[url('@/assets/images/menuNew/apiKey.svg')]",
-        "active_icon": "rb:bg-[url('@/assets/images/menuNew/apiKey_active.svg')]",
+        "icon": "api-key",
+        "active_icon": "api-key-active",
         "code": "apiKey",
         "label": "API KEY管理",
         "i18nKey": "menu.apiKeyManagement",
@@ -406,8 +462,8 @@
       {
         "id": 32,
         "parent": 3,
-        "icon": "rb:bg-[url('@/assets/images/menuNew/member.svg')]",
-        "active_icon": "rb:bg-[url('@/assets/images/menuNew/member_active.svg')]",
+        "icon": "member",
+        "active_icon": "member-active",
         "code": "member",
         "label": "成员管理",
         "i18nKey": "menu.memberManagement",
@@ -421,8 +477,8 @@
       {
         "id": 33,
         "parent": 3,
-        "icon": "rb:bg-[url('@/assets/images/menuNew/spaceConfig.svg')]",
-        "active_icon": "rb:bg-[url('@/assets/images/menuNew/spaceConfig_active.svg')]",
+        "icon": "space-config",
+        "active_icon": "space-config-active",
         "code": "spaceConfig",
         "label": "空间配置",
         "i18nKey": "menu.spaceConfig",

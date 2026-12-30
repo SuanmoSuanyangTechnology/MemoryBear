@@ -6,6 +6,7 @@ import logging
 from collections.abc import Callable, Sequence
 from typing import Any
 
+from src.application.ports.outbox.outbox_write import OutboxEnqueueError
 from src.domain.write_emotion import (
     build_inherited_emotion,
     build_statement_emotion_fields,
@@ -25,12 +26,10 @@ SAVE_CYPHER = """
     UNWIND $rows AS row
     MATCH (s:Statement {id: row.id})
     WHERE s.end_user_id = $end_user_id AND s.speaker = 'user'
-    // Take the node write lock before re-checking ``emotion_type``: two
-    // concurrent backfills / normal rewrites must not both see NULL and write.
     SET s._emotion_backfill_lock = true
     REMOVE s._emotion_backfill_lock
     WITH s, row
-    WHERE s.emotion_type IS NULL
+    WHERE s.delete_at IS NULL AND s.emotion_type IS NULL
     SET s.emotion_type = row.emotion_type,
         s.emotion_intensity = row.emotion_intensity,
         s.emotion_keywords = row.emotion_keywords,
@@ -70,7 +69,7 @@ def _backfill_in_transaction(
     if not rows:
         return []
     saved = tx.run(SAVE_CYPHER, rows=rows, end_user_id=end_user_id).data()
-    return [str(row["id"]) for row in saved if row.get("id")]
+    return list(dict.fromkeys(str(row["id"]) for row in saved if row.get("id")))
 
 
 class Neo4jStatementEmotionBackfill:
@@ -109,17 +108,24 @@ class Neo4jStatementEmotionBackfill:
                 )
         except Exception as exc:  # noqa: BLE001 - parity: log and keep the fast result
             logger.warning(
-                "statement emotion backfill failed: dialogue=%s end_user=%s error=%s",
+                "statement emotion backfill failed: dialogue_id=%s end_user_id=%s error=%s",
                 dialogue_id,
                 end_user_id,
-                exc,
+                type(exc).__name__,
             )
             return 0
         if updated and self._emit_upsert is not None:
             try:
                 self._emit_upsert(updated)
             except Exception as exc:  # noqa: BLE001 - ES catches up on the next upsert
-                logger.warning("emotion backfill outbox failed: %s", exc)
+                logger.warning(
+                    "statement emotion backfill outbox failed: dialogue_id=%s end_user_id=%s "
+                    "neo4j_updated=%d outbox=failed error=%s",
+                    dialogue_id,
+                    end_user_id,
+                    len(updated),
+                    exc.reason if isinstance(exc, OutboxEnqueueError) else type(exc).__name__,
+                )
                 # API parity: a failed outbox enqueue reports 0 to the caller.
                 return 0
         return len(updated)

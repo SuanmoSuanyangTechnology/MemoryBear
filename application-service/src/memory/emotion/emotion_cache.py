@@ -1,35 +1,35 @@
 """
 Emotion cache for fast-write user messages: written by the reply pipeline,
 read-and-delete by the fast-write pipeline.
-key = ``fastwrite:emotion:{message_id}``, where message_id is the reply pipeline's
-``user_message_id``, equal to ``memory_messages.original_message_id`` — the two
-pipelines align naturally.
+The reply and fast-write pipelines share the original message ID.
 """
 
 from __future__ import annotations
 
-import json
 import logging
 from typing import Optional
 
-from ...services.fast_write_emotion_client import FastWriteEmotionResult
+from redbear_model.emotion.contracts import FastWriteEmotionResult
+from redbear_model.emotion.client import emotion_cache_key
+
+from ...config import current_settings
 
 logger = logging.getLogger(__name__)
 
 # TTL is only a safety net: the normal path is read-and-delete by fast-write
 _TTL_SEC = 3600
-_KEY = "fastwrite:emotion:{mid}"
 
 
 def build_cache_key(message_id: str) -> str:
-    return _KEY.format(mid=message_id)
+    settings = current_settings()
+    return emotion_cache_key(settings.fast_write_emotion_model, message_id)
 
 
 async def take_cached_emotion(message_id: str) -> Optional[FastWriteEmotionResult]:
     """Read-and-delete (GETDEL): fast-write is the only consumer, so take and remove.
 
     Cache miss / Redis failure / corrupted data all return None; the caller then
-    falls back to its own BERT.
+    classifies the message itself.
     """
     if not message_id:
         return None
@@ -48,11 +48,7 @@ async def take_cached_emotion(message_id: str) -> Optional[FastWriteEmotionResul
                 await client.delete(key)
         if not raw:
             return None
-        data = json.loads(raw)
-        return FastWriteEmotionResult(
-            emotion=data["emotion"],
-            emotion_score=float(data["score"]),
-        )
+        return FastWriteEmotionResult.model_validate_json(raw)
     except Exception as e:
         # Same level (warning) as the emotion-detection degradation logs, so production
         # can monitor the degradation rate uniformly; a miss takes the `if not raw`
@@ -65,7 +61,7 @@ async def take_cached_emotion(message_id: str) -> Optional[FastWriteEmotionResul
 
 
 async def set_cached_emotion(message_id: str, result: Optional[FastWriteEmotionResult]) -> None:
-    """Called only by the reply pipeline: write on successful BERT detection (never on failure/timeout)."""
+    """Cache a successful classification from the reply pipeline."""
     if not message_id or result is None:
         return
     try:
@@ -74,7 +70,7 @@ async def set_cached_emotion(message_id: str, result: Optional[FastWriteEmotionR
         client = await get_thread_safe_redis()
         await client.set(
             build_cache_key(str(message_id)),
-            json.dumps({"emotion": result.emotion, "score": result.emotion_score}),
+            result.model_dump_json(),
             ex=_TTL_SEC,
         )
     except Exception as e:

@@ -91,10 +91,16 @@ def do_run_migrations(connection: Connection) -> None:
 
 
 async def run_async_migrations() -> None:
+    settings = get_settings()
     engine = create_async_engine(
-        get_settings().alembic_database_url,
+        settings.alembic_database_url,
         poolclass=NullPool,
-        connect_args={"server_settings": {"timezone": "UTC"}},
+        connect_args={
+            "server_settings": {
+                "timezone": "UTC",
+                "application_name": settings.service_name,
+            }
+        },
     )
     try:
         async with engine.connect() as connection:

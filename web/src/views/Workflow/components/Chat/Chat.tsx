@@ -27,7 +27,6 @@ import ChatContent from '@/components/Chat/ChatContent'
 import type { ChatItem } from '@/components/Chat/types'
 import dayjs from 'dayjs'
 import type { ChatRef, GraphRef, WorkflowConfig } from '../../types'
-import { type SSEMessage } from '@/utils/stream'
 import type { Variable } from '../Properties/VariableList/types'
 import ChatInput from '@/components/Chat/ChatInput'
 import ChatToolbar from '@/components/Chat/ChatToolbar'
@@ -43,6 +42,7 @@ import RbCard from '@/components/RbCard/Card'
 import ReportModal from '@/components/Chat/ReportModal'
 import type { ReportModalRef } from '@/views/Conversation/types'
 import { createWorkflowStreamHandler } from './streamHandler'
+import { createTimelineAwareStreamHandler } from '@/components/Chat/utils/timelineStream'
 import type { Data } from './types'
 import { replaceOutputByNodeId } from '@/components/Chat/utils/messageOutputs'
 import {
@@ -90,6 +90,7 @@ const Chat = forwardRef<ChatRef, ChatProps>(({
   const [chatList, setChatList] = useState<Array<ChatItem | ChatItem[]>>([])
   const [variables, setVariables] = useState<Variable[]>([])
   const [streamLoading, setStreamLoading] = useState(false)
+  const streamLoadingRef = useRef(false)
   const [conversationId, setConversationId] = useState<string | null>(null)
   const [fileList, setFileList] = useState<any[]>([])
   const [message, setMessage] = useState<string | undefined>(undefined)
@@ -160,6 +161,7 @@ const Chat = forwardRef<ChatRef, ChatProps>(({
     setFileList([])
     setLoading(false)
     setStreamLoading(false)
+    streamLoadingRef.current = false
     sendingRef.current = false
 
     if (flag) {
@@ -207,11 +209,11 @@ const Chat = forwardRef<ChatRef, ChatProps>(({
   }, [])
 
   /**
-   * Routes each SSE message to the matching per-event logic. The actual reducers
-   * live in {@link createWorkflowStreamHandler}; this wrapper keeps the same
-   * dependency list so the handler reflects current conversation / execution ids.
+   * Routes each SSE message to the matching per-event logic. Seq-carrying
+   * frames are reduced into the shared timeline; legacy workflow events keep
+   * their own handler.
    */
-  const handleStreamMessage = useCallback((data: SSEMessage[]) => {
+  const buildStreamHandler = useCallback(() => createTimelineAwareStreamHandler(
     createWorkflowStreamHandler({
       conversationId,
       executionId,
@@ -226,8 +228,9 @@ const Chat = forwardRef<ChatRef, ChatProps>(({
       executionIdRef,
       chatIsEnded,
       t,
-    })(data)
-  }, [
+    }),
+    { setChatList, setLoading, setStreamLoading, streamLoadingRef },
+  ), [
     conversationId,
     executionId,
     getNodeContext,
@@ -319,8 +322,9 @@ const Chat = forwardRef<ChatRef, ChatProps>(({
     }
     setLoading(true)
     setStreamLoading(true)
+    streamLoadingRef.current = true
     chatIsEnded.current = false
-    draftRun(appId, data, handleStreamMessage, abort => { abortRef.current = abort })
+    draftRun(appId, data, buildStreamHandler(), abort => { abortRef.current = abort })
       .catch((error) => {
         const errorInfo = JSON.parse(error.message)
         setChatList(prev => mapLastVersion(prev, (current) => ({
@@ -413,8 +417,9 @@ const Chat = forwardRef<ChatRef, ChatProps>(({
 
     setLoading(true)
     setStreamLoading(true)
+    streamLoadingRef.current = true
     chatIsEnded.current = false
-    draftRunRegenerate(appId, vo.id, handleStreamMessage, abort => { abortRef.current = abort })
+    draftRunRegenerate(appId, vo.id, buildStreamHandler(), abort => { abortRef.current = abort })
       .catch(() => {
         // Roll back to the state captured before appendRegenerateVersion.
         setChatList(snapshot)

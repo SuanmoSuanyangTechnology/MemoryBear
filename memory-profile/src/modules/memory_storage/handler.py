@@ -248,7 +248,9 @@ class MemoryStorageHandler:
                 effective_end_user_id_str = str(effective_end_user_id)
                 if redis_client is None:
                     redis_client = redis.Redis.from_url(
-                        self.service.runtime.settings.resolved_redis_url, decode_responses=True
+                        self.service.runtime.settings.resolved_redis_url,
+                        decode_responses=True,
+                        protocol=2,
                     )
                 write_lock = RedisFairLock(
                     key=f"memory_write:{effective_end_user_id_str}",

@@ -1,4 +1,4 @@
-"""Internal value-ranking routes for JWT management and API Key list queries."""
+"""Internal value-ranking routes for JWT management and API Key access."""
 
 from typing import Annotated
 
@@ -57,8 +57,9 @@ async def list_permanent_memories(
     "/permanent-memories/{node_id}",
     response_model=ApiResponse[PermanentMemoryUnmarkResult],
 )
+@external_api
 async def unmark_permanent_memory(
-    request: Request, context: Context, node_id: str, payload: PermanentMemoryUnmarkRequest
+    request: Request, context: ListContext, node_id: str, payload: PermanentMemoryUnmarkRequest
 ) -> ApiResponse[PermanentMemoryUnmarkResult]:
     handler = ValueRankingHandler(request.app.state.runtime)
     return await handler.unmark(context, node_id, payload.end_user_id)

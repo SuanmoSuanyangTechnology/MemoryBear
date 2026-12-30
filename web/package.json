@@ -13,6 +13,7 @@
     "install:private:prod": "node install-private.js prod"
   },
   "dependencies": {
+    "@aiden0z/pptx-renderer": "^1.4.0",
     "@antv/layout": "^1.2.14-beta.8",
     "@antv/x6": "^3.0.1",
     "@antv/x6-react-shape": "^3.0.1",
@@ -35,6 +36,7 @@
     "@lexical/list": "^0.39.0",
     "@lexical/react": "^0.39.0",
     "@lexical/rich-text": "^0.39.0",
+    "@redbearai/memory-icons": "^0.0.3",
     "antd": "^5.29.2",
     "axios": "^1.12.2",
     "clsx": "^2.1.1",

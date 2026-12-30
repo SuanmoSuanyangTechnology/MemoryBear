@@ -85,6 +85,8 @@ export const getFieldSection = (namePath: (string | number)[]): SectionKey | und
     return undefined;
   }
   switch (root) {
+    case 'qa_config':
+      return 'qa';
     case 'name':
     case 'description':
     case 'content_type':
@@ -94,6 +96,7 @@ export const getFieldSection = (namePath: (string | number)[]): SectionKey | und
     case 'indexing_strategy':
       return 'basic';
     case 'llm_id':
+    case 'reranker_id':
     case 'embedding_id':
       return 'models';
     case 'qa_enabled':
@@ -110,9 +113,9 @@ export const modelFields = [
 ] as const;
 
 export const multimodalFields = [
-  { name: 'image2text', type: 'vision', title: CM('visionModel'), desc: CM('visionModelDesc') },
-  { name: 'audio2text', type: 'audio', title: CM('audioModel'), desc: CM('audioModelDesc') },
-  { name: 'video2text', type: 'video', title: CM('videoModel'), desc: CM('videoModelDesc') },
+  { name: 'image2text', field: 'vision_model_id', type: 'vision', title: CM('visionModel'), desc: CM('visionModelDesc') },
+  { name: 'audio2text', field: 'audio_model_id', type: 'asr', title: CM('audioModel'), desc: CM('audioModelDesc') },
+  { name: 'video2text', field: 'video_model_id', type: 'video', title: CM('videoModel'), desc: CM('videoModelDesc') },
 ] as const;
 
 export const DELIMITER_OPTIONS = [

@@ -9,20 +9,10 @@ a model switch never changes which text a node's vector represents.
 from __future__ import annotations
 
 from src.application.ports.shared.embedding_model import EmbeddingModel
-
-#: Longest text (in characters) sent to the embedding provider.
-EMBEDDING_MAX_TEXT_CHARS = 5000
-
-
-def truncate_for_embedding(text: str) -> str:
-    """Return ``text`` capped at :data:`EMBEDDING_MAX_TEXT_CHARS` characters.
-
-    ``len`` counts Unicode code points, so a CJK character costs one.
-    """
-
-    if len(text) <= EMBEDDING_MAX_TEXT_CHARS:
-        return text
-    return text[:EMBEDDING_MAX_TEXT_CHARS]
+from src.domain.reembed.limits import (
+    EMBEDDING_MAX_TEXT_CHARS,
+    truncate_for_embedding,
+)
 
 
 class LimitedEmbeddingModel:

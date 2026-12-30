@@ -1,11 +1,3 @@
-/**
- * @Description: Scroll List
- * @Version: 0.0.1
- * @Author: yujiangping
- * @Date: 2025-11-18 16:19:58
- * @LastEditors: yujiangping
- * @LastEditTime: 2025-12-22 13:47:53
- */
 import { FileOutlined, FieldTimeOutlined, EditOutlined } from '@ant-design/icons';
 import { Skeleton, Flex, Space, App } from 'antd';
 import { useTranslation } from 'react-i18next';
@@ -18,6 +10,7 @@ import InfiniteScroll from 'react-infinite-scroll-component';
 import RbMarkdown from '@/components/Markdown';
 import { useMemo, useState, type MouseEvent } from 'react';
 import { deleteDocumentChunk } from '@/api/knowledgeBase'
+import { usePermission } from '@/hooks/usePermission'
 
 interface RecallTestResultProps {
   data: RecallTestData[];
@@ -34,6 +27,7 @@ interface RecallTestResultProps {
   handleCopy?: (text?: string) => void;
   handleInsert?: (parentChunkId?: string) => void;
   isParentChildMode?: boolean | string;
+  showScore?: boolean;
 }
 
 const RecallTestResult = ({ 
@@ -50,9 +44,11 @@ const RecallTestResult = ({
   parserMode = 0,
   handleCopy,
   handleInsert,
-  isParentChildMode
+  isParentChildMode,
+  showScore = true
 }: RecallTestResultProps) => {
   const { t } = useTranslation();
+  const { hasAction } = usePermission();
   const { modal, message } = App.useApp()
   const [expandedChunks, setExpandedChunks] = useState<Record<string, boolean>>({});
   console.log('chunk data', data)
@@ -268,6 +264,7 @@ const RecallTestResult = ({
                 key={child.metadata?.doc_id || childIndex}
                 gap={8}
                 className="rb:group rb:bg-[#c8ceda33] rb:hover:bg-[rgba(21,94,239,0.25)]"
+                onClick={(e) => handleChildItemClick(e, item, childIndex, index)}
               >
                 <Flex
                   align="center"
@@ -283,14 +280,14 @@ const RecallTestResult = ({
                 </Flex>
                 {editable && (
                   <Space>
-                    <div
+                    {hasAction('business.knowledge:chunk_update') && <div
                       className="rb:size-4.5 rb:cursor-pointer rb:bg-cover rb:bg-[url('@/assets/images/common/edit.svg')]"
                       onClick={(e) => handleChildItemClick(e, item, childIndex, index)}
-                    ></div>
-                    <div
+                    ></div>}
+                    {hasAction('business.knowledge:chunk_delete') && <div
                       className="rb:size-4.5 rb:cursor-pointer rb:bg-cover rb:bg-[url('@/assets/images/common/delete.svg')] rb:hover:bg-[url('@/assets/images/common/delete_hover.svg')]"
                       onClick={(e) => handleDelete(e, child, 'child')}
-                    ></div>
+                    ></div>}
                   </Space>
                 )}
               </Flex>
@@ -307,7 +304,7 @@ const RecallTestResult = ({
         const score = item.metadata?.score ?? 1;
         const scorePercentage = score * 100;
         const colorClass = getScoreColorClass(score);
-        const showScore = item.metadata?.score !== null && item.metadata?.score !== undefined;
+        const hasScore = showScore && item.metadata?.score !== null && item.metadata?.score !== undefined;
         const children = item.children || [];
         return (
           <Flex
@@ -321,8 +318,8 @@ const RecallTestResult = ({
                 <EditOutlined className='rb:text-[#155EEF] rb:text-base' />
               </div>
             )}
-            <Flex align="center" justify={showScore ? "space-between" : 'end'}>
-              {showScore && (
+            <Flex align="center" justify={hasScore ? "space-between" : 'end'}>
+              {hasScore && (
                 <span className={`${colorClass} rb:text-xl rb:font-semibold`}>
                   {scorePercentage.toFixed(1)}% {t('knowledgeBase.similarity')}
                 </span>
@@ -336,10 +333,10 @@ const RecallTestResult = ({
                 <span className='rb:text-gray-500 rb:text-xs rb:bg-[#DFDFDF] rb:px-1 rb:py-0.5 rb:rounded'>
                   chunk_{item.metadata?.sort_id || index}
                 </span>
-                <div
+                {editable && hasAction('business.knowledge:chunk_delete') && <div
                   className="rb:size-5 rb:cursor-pointer rb:bg-cover rb:bg-[url('@/assets/images/common/delete.svg')] rb:hover:bg-[url('@/assets/images/common/delete_hover.svg')]"
                   onClick={(e) => handleDelete(e, item)}
-                ></div>
+                ></div>}
               </Flex>
             </Flex>
             <Flex className='rb:text-left rb:px-4! rb:py-3! rb:bg-white rb:rounded-lg rb:mt-2!'>

@@ -19,25 +19,17 @@ class DashboardTask:
     priority: int | None = None
 
 
-# These workers remain in the API for now. Keep their established task names,
-# payload signatures and unprioritized queue, rather than creating jobs aliases.
 _IMPLICIT_EMOTIONS = DashboardTask(
-    "app.tasks.init_implicit_emotions_for_users", "memory_heavy_tasks", ("end_user_ids",)
+    TaskName.IMPLICIT_EMOTIONS_INIT_FOR_USERS.value,
+    QueueName.MEMORY_JOBS.value,
+    ("workspace_id", "end_user_ids"),
+    TaskPriority.NORMAL,
 )
 _INTEREST = DashboardTask(
     TaskName.INTEREST_DISTRIBUTION_INIT_FOR_USERS.value,
     QueueName.MEMORY_JOBS.value,
     ("workspace_id", "end_user_ids"),
     TaskPriority.NORMAL,
-)
-_COMMUNITY = DashboardTask(
-    "app.tasks.init_community_clustering_for_users",
-    "memory_heavy_tasks",
-    ("end_user_ids", "workspace_id"),
-)
-TASK_GROUPS = (
-    ("init_tasks", (_IMPLICIT_EMOTIONS, _INTEREST)),
-    ("cluster_task", (_COMMUNITY,)),
 )
 
 
@@ -47,7 +39,10 @@ async def publish_dashboard_tasks(
     workspace_id = str(context.workspace_id)
     log_args = (context.trace_id, workspace_id, len(end_user_ids))
     page = {"workspace_id": workspace_id, "end_user_ids": end_user_ids}
-    for group, tasks in TASK_GROUPS:
+    task_groups = (
+        ("init_tasks", (_IMPLICIT_EMOTIONS, _INTEREST)),
+    )
+    for group, tasks in task_groups:
         try:
             redis = await runtime.dashboard_redis.client()
             if not await redis.set(
@@ -65,14 +60,9 @@ async def publish_dashboard_tasks(
         for task in tasks:
             payload = {field: page[field] for field in task.payload_fields}
             try:
-                if task.queue == QueueName.MEMORY_JOBS.value:
-                    task_id = await runtime.task_bridge.submit(
-                        task.name, kwargs=payload, queue=task.queue, priority=task.priority
-                    )
-                else:
-                    task_id = await runtime.api_tasks.submit(
-                        task.name, kwargs=payload, queue=task.queue
-                    )
+                task_id = await runtime.task_bridge.submit(
+                    task.name, kwargs=payload, queue=task.queue, priority=task.priority
+                )
             except Exception:
                 logger.exception(
                     "Dashboard publish failed trace=%s workspace=%s hosts=%s task=%s",

@@ -85,11 +85,8 @@ def _analyze(db) -> tuple[list[Target], list]:
     """读旧表 → 组 × 租户决策（Target）列表 + 孤儿 key。全量读入内存（行数 < 200）。"""
     from sqlalchemy import select
 
-    from app.models.models_model import (
-        ModelApiKey,
-        ModelConfig,
-        model_config_api_key_association,
-    )
+    from _legacy_model_key_models import ModelApiKey, model_config_api_key_association
+    from app.models.models_model import ModelConfig
 
     keys = list(db.execute(select(ModelApiKey)).scalars())
     configs = {c.id: c for c in db.execute(select(ModelConfig)).scalars()}

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import time
 from typing import Any
+from uuid import UUID
 
 from pydantic import BaseModel, Field
 
@@ -31,4 +32,31 @@ class ApiResponse(BaseModel):
     )
 
 
-__all__ = ["ApiResponse", "PageData", "PageMeta"]
+class KnowledgeModelOption(BaseModel):
+    id: UUID = Field(description="模型配置 ID")
+    name: str = Field(description="模型名称")
+    display_name: str | None = Field(description="展示名称，为空时使用 name")
+    provider: str = Field(description="供应商")
+    type: str = Field(description="模型类型，存量 chat 等同 llm")
+    input_modalities: list[str] = Field(description="支持的输入模态")
+    output_modalities: list[str] = Field(description="支持的输出模态")
+    features: list[str] = Field(description="模型功能")
+    logo: str | None = Field(description="模型图标地址")
+    is_public: bool = Field(description="是否为公共模型")
+    is_deprecated: bool = Field(description="是否已弃用，候选均为 false")
+
+
+class KnowledgeModelOptions(BaseModel):
+    llm: list[KnowledgeModelOption] = Field(description="语言模型")
+    embedding: list[KnowledgeModelOption] = Field(description="向量模型")
+    rerank: list[KnowledgeModelOption] = Field(description="重排模型")
+    vision: list[KnowledgeModelOption] = Field(description="图像理解模型")
+    asr: list[KnowledgeModelOption] = Field(description="语音转写模型")
+    video: list[KnowledgeModelOption] = Field(description="视频理解模型")
+
+
+class KnowledgeModelOptionsResponse(ApiResponse):
+    data: KnowledgeModelOptions
+
+
+__all__ = ["ApiResponse", "KnowledgeModelOptionsResponse", "PageData", "PageMeta"]

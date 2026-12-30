@@ -5,6 +5,7 @@ import hashlib
 import json
 import time
 import uuid
+from collections.abc import Sequence
 from typing import Any, Literal
 
 from pydantic import BaseModel, Field, model_validator
@@ -23,15 +24,6 @@ from app.services.memory_config_service import MemoryConfigService
 
 logger = get_logger(__name__)
 
-USER_CARD_TAG_META_FIELDS = (
-    "identity_background",
-    "relationships",
-    "domain_specific_info",
-    "core_facts",
-    "traits",
-    "goals",
-    "interests",
-)
 # identity_background / relationships 中参与名片 Tag 的二级键；
 # name、age、family、health、religion_or_politics、person 不参与
 USER_CARD_TAG_IDENTITY_KEYS = frozenset({"from", "residence", "education", "occupation"})
@@ -40,20 +32,17 @@ USER_CARD_TAG_CANDIDATE_LIMIT = 20
 USER_CARD_TAG_DISPLAY_LIMIT = 5
 USER_CARD_TAG_MAX_LENGTH = 12
 USER_CARD_TAG_LLM_TIMEOUT_SECONDS = 30
+LEGACY_TAG_FIELDS = ("core_facts", "traits", "goals", "interests")
 
 UserCardTagCategory = Literal[
     "identity_background",
     "relationships",
     "domain_specific_info",
-    "core_facts",
-    "traits",
-    "goals",
-    "interests",
 ]
 
 
 class UserCardTagCandidate(BaseModel):
-    """LLM 返回的单个候选 Tag，category 为来源的顶层 metadata 字段。"""
+    """候选标签的类别对应输入画像的来源字段。"""
 
     name: str = Field(min_length=1)
     category: UserCardTagCategory
@@ -76,62 +65,52 @@ class UserCardTagOutput(BaseModel):
         return value
 
 
+class LegacyUserCardTagCandidate(UserCardTagCandidate):
+    category: Literal[UserCardTagCategory, "core_facts", "traits", "goals", "interests"]
+
+
+class LegacyUserCardTagOutput(UserCardTagOutput):
+    tags: list[LegacyUserCardTagCandidate] = Field(
+        default_factory=list, max_length=USER_CARD_TAG_CANDIDATE_LIMIT,
+    )
+
+
 def _clean_text(value: str) -> str:
     return " ".join(value.split())
 
 
 def build_user_card_tag_input(
     meta_data: object, scene_names_by_id: dict[str, str] | None = None,
+    *,
+    legacy_metadata: bool = False,
 ) -> dict[str, list[str]]:
-    """提取生成名片 Tag 的 metadata 字段，并清理字符串空白。
-
-    identity_background / relationships 只取白名单二级键的完整条目；
-    domain_specific_info 展平为 ``<scene_name> | <field_key> | <内容>``；
-    使用调用方提供的映射转换 scene_type_id，查不到的 uuid 视为场景已删除并丢弃，
-    历史 name 键原样保留。
-    旧字段只取 core_facts、traits、goals、interests，原样取值。
-    """
-    if not isinstance(meta_data, dict):
-        return {field: [] for field in USER_CARD_TAG_META_FIELDS}
-
-    level2_whitelist = {
-        "identity_background": USER_CARD_TAG_IDENTITY_KEYS,
-        "relationships": USER_CARD_TAG_RELATION_KEYS,
-    }
+    """提取可展示的画像条目，并将场景 ID 替换为名称。"""
+    metadata = meta_data if isinstance(meta_data, dict) else {}
     result: dict[str, list[str]] = {}
-    scene_name_map = scene_names_by_id or {}
-    for field in USER_CARD_TAG_META_FIELDS:
-        if field == "domain_specific_info":
-            raw_ds = meta_data.get(field)
-            if not isinstance(raw_ds, dict):
-                result[field] = []
-                continue
-            raw_ds = drop_deleted_scene_entries(raw_ds, scene_name_map)
-            result[field] = [
-                normalized
-                for scene_key, field_key, content in flatten_domain_specific_info(raw_ds)
-                if (normalized := _clean_text(f"{scene_name_map.get(scene_key, scene_key)} | {field_key} | {content}"))
-            ]
-            continue
-        if field in level2_whitelist:
-            values = meta_data.get(field)
-            result[field] = [
-                normalized
-                for value in (values if isinstance(values, list) else [])
-                if (parsed := split_metadata_entry(value)) and parsed[0] in level2_whitelist[field]
-                if (normalized := _clean_text(value))
-            ]
-            continue
-        values = meta_data.get(field)
-        if not isinstance(values, list):
-            result[field] = []
-            continue
+    for field, allowed_keys in (
+        ("identity_background", USER_CARD_TAG_IDENTITY_KEYS),
+        ("relationships", USER_CARD_TAG_RELATION_KEYS),
+    ):
+        entries = metadata.get(field)
         result[field] = [
-            normalized
-            for value in values
-            if isinstance(value, str)
-            if (normalized := _clean_text(value))
+            _clean_text(entry)
+            for entry in (entries if isinstance(entries, list) else [])
+            if (parsed := split_metadata_entry(entry)) and parsed[0] in allowed_keys
         ]
+
+    scene_names = scene_names_by_id or {}
+    domains = drop_deleted_scene_entries(metadata.get("domain_specific_info"), scene_names)
+    result["domain_specific_info"] = [
+        _clean_text(f"{scene_names.get(scene, scene)} | {field} | {content}")
+        for scene, field, content in flatten_domain_specific_info(domains)
+    ]
+    if legacy_metadata:
+        for field in LEGACY_TAG_FIELDS:
+            values = metadata.get(field)
+            result[field] = [
+                text for value in (values if isinstance(values, list) else [])
+                if isinstance(value, str) and (text := _clean_text(value))
+            ]
     return result
 
 
@@ -146,25 +125,9 @@ def build_user_card_tag_source_fingerprint(tag_input: dict[str, list[str]]) -> s
     return hashlib.sha256(source_json.encode("utf-8")).hexdigest()
 
 
-def validate_user_card_tags(candidates: list[UserCardTagCandidate]) -> list[str]:
-    """清理候选 Tag，并执行长度、去重和总展示数量限制；按模型输出顺序取前 N 个。"""
-    tags: list[str] = []
-    seen: set[str] = set()
-
-    for candidate in candidates:
-        name = " ".join(candidate.name.split())
-        key = name.casefold()
-        if not name or len(name) > USER_CARD_TAG_MAX_LENGTH:
-            continue
-        if key in seen:
-            continue
-
-        seen.add(key)
-        tags.append(name)
-        if len(tags) >= USER_CARD_TAG_DISPLAY_LIMIT:
-            break
-
-    return tags
+def validate_user_card_tags(candidates: Sequence[UserCardTagCandidate]) -> list[str]:
+    """模型候选和已存标签使用同一套去重、长度及展示数量规则。"""
+    return normalize_stored_user_card_tags([candidate.name for candidate in candidates])
 
 
 def normalize_stored_user_card_tags(stored_tags: object) -> list[str]:
@@ -193,6 +156,7 @@ async def generate_user_card_tags(
     tag_input: dict[str, list[str]],
     *,
     log_context: str | None = None,
+    legacy_metadata: bool = False,
 ) -> list[str]:
     """根据已规范化的画像输入生成候选 Tag，并返回通过展示规则校验的结果。"""
     if not any(tag_input.values()):
@@ -202,7 +166,7 @@ async def generate_user_card_tags(
     input_count = sum(len(values) for values in tag_input.values())
     prompt_started_at = time.monotonic()
     prompt = prompt_env.get_template("user_card_tags.jinja2").render(
-        input_json=json.dumps(tag_input, ensure_ascii=False),
+        input_json=json.dumps(tag_input, ensure_ascii=False), categories=tag_input.keys(),
     )
     logger.info(
         "用户名片Tag阶段=prompt_render%s input_count=%s elapsed=%.3fs",
@@ -216,7 +180,7 @@ async def generate_user_card_tags(
         output = await asyncio.wait_for(
             llm_client.call_structured(
                 [{"role": "user", "content": prompt}],
-                UserCardTagOutput,
+                LegacyUserCardTagOutput if legacy_metadata else UserCardTagOutput,
             ),
             timeout=USER_CARD_TAG_LLM_TIMEOUT_SECONDS,
         )
@@ -283,7 +247,10 @@ async def refresh_user_card_tags(end_user_id: str, workspace_id: str) -> dict[st
 
     input_started_at = time.monotonic()
     metadata = source["meta_data"]
-    tag_input = build_user_card_tag_input(metadata, load_scene_names(metadata))
+    legacy_metadata = source["legacy_metadata"]
+    tag_input = build_user_card_tag_input(
+        metadata, load_scene_names(metadata), legacy_metadata=legacy_metadata,
+    )
     input_count = sum(len(values) for values in tag_input.values())
     logger.info(
         "用户名片Tag阶段=input_normalize user=%s input_count=%s elapsed=%.3fs",
@@ -338,6 +305,7 @@ async def refresh_user_card_tags(end_user_id: str, workspace_id: str) -> dict[st
                 llm_client,
                 tag_input,
                 log_context=end_user_id,
+                legacy_metadata=legacy_metadata,
             )
         except Exception:
             logger.error(

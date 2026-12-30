@@ -284,6 +284,9 @@ async def acall_rerank(
     if not kept:
         return []
     client = pool.invoke_client
+    # 空白文本已剔除，重排数量不能超过实际上送的候选数。
+    if top_n is not None:
+        top_n = min(top_n, len(kept))
     data = await client.call(_rerank_request(ref, query, kept, top_n), context_from_ref(ref))
     return _ranked(data, positions)
 

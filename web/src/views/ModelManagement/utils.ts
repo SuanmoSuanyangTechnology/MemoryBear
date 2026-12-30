@@ -37,7 +37,7 @@ export const ICONS = {
  * @param logo - Provider name or logo URL
  * @returns Logo URL or undefined
  */
-export const getLogoUrl = (logo?: string) => {
+export const getLogoUrl = (logo?: string | null) => {
   if (!logo) {
     return undefined
   }
@@ -45,7 +45,7 @@ export const getLogoUrl = (logo?: string) => {
     return logo
   }
 
-  return ICONS[logo as keyof typeof ICONS] || undefined
+  return ICONS[logo.toLowerCase() as keyof typeof ICONS] || undefined
 }
 
 /**
@@ -54,19 +54,13 @@ export const getLogoUrl = (logo?: string) => {
  * @param logo - Provider name or logo URL
  * @returns Logo URL or undefined
  */
-export const getListLogoUrl = (provider?: string, logo?: string) => {
-  const url = ICONS[provider as keyof typeof ICONS]
-
-  if (url) return url
-
-  if (!logo) {
-    return undefined
-  }
-  if (logo.startsWith('http')) {
-    return logo
+export const getListLogoUrl = (provider?: string | null, logo?: string | null) => {
+  if (provider) {
+    const url = ICONS[provider.toLowerCase() as keyof typeof ICONS]
+    if (url) return url
   }
 
-  return ICONS[logo as keyof typeof ICONS] || undefined
+  return getLogoUrl(logo)
 }
 
 /**

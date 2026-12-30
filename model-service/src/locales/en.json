@@ -17,6 +17,12 @@
       "file_operation_error": "File operation failed"
     },
     "api": {
+      "manual_channel_in_use": "A legacy model or group still uses this channel. Update the model or group members before deleting it.",
+      "connection_authentication_failed": "API key validation failed. Check the key and base URL.",
+      "connection_forbidden": "This API key does not have permission to list models.",
+      "connection_timeout": "The model list request timed out. Changes were not saved. Try again later.",
+      "connection_unavailable": "Could not retrieve the full model list. Check the base URL and the model list endpoint.",
+      "manual_channel_credentials": "Manage credentials in the original manual channel linked to this model.",
       "quota_exceeded": "{resource} quota exceeded"
     },
     "validation": {
@@ -29,6 +35,10 @@
       "model": "Model"
     },
     "invoke": {
+      "sampling": "The model requires {field} to be {value}. Check the sampling settings or omit this parameter.",
+      "sampling_unsupported": "The model does not support the current {field} setting. Adjust or omit this parameter.",
+      "unavailable": "The upstream model has been retired or is unavailable. Choose another model.",
+      "pricing_group": "The current pricing group does not support this model. Choose another model or contact an administrator.",
       "quota_tenant": "Tenant balance is insufficient, please top up and retry",
       "quota_project": "Project budget is insufficient, please raise the project budget and retry",
       "quota_api_key": "This API key has run out of quota, please use another key or contact the administrator",

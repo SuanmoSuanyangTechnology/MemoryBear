@@ -31,6 +31,9 @@ class UnitCandidate:
     content: str
     score: float
     chunk: DocumentChunk
+    unit_index: int = 0
+    content_revision: int = -1
+    legacy_record: bool = False
 
 
 def _finite(score: float) -> float:
@@ -42,10 +45,11 @@ def collapse_units_to_chunks(
 ) -> list[DocumentChunk]:
     """Fold unit candidates into chunk candidates ordered by max unit score."""
 
-    best_by_chunk: dict[str, tuple[float, UnitCandidate, int]] = {}
+    best_by_chunk: dict[tuple, tuple[float, UnitCandidate, int]] = {}
     for order, candidate in enumerate(candidates):
         score = _finite(candidate.score)
-        key = candidate.return_chunk_id
+        metadata = candidate.chunk.metadata or {}
+        key = (metadata.get("knowledge_id"), metadata.get("document_id"), candidate.return_chunk_id)
         existing = best_by_chunk.get(key)
         if existing is None or score > existing[0]:
             best_by_chunk[key] = (score, candidate, order)

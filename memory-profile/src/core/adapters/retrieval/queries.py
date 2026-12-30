@@ -2,7 +2,8 @@
 
 Ported from the read subset of ``api/app/core/memory/storage/custom`` (node and
 relationship queries) plus the two PostgreSQL facts the read path needs
-(``end_user_info.meta_data`` for the L0 profile, ``conversations`` /
+(``end_user_info.meta_data_new`` for the L0 profile with a SQL-NULL fallback
+to ``meta_data``, ``conversations`` /
 ``memory_messages`` for RECENT). Everything is read-only: graph reads go through
 :class:`ReadStorage`, SQL reads through ``PostgresManager.session``.
 
@@ -24,8 +25,13 @@ import uuid
 from typing import Any
 
 from sqlalchemy import select
+from task_bridge.metadata_migration import metadata_read_expression
 
-from src.core.adapters.retrieval.constants import EXCLUDED_APP_ID, USER_ENTITY_TYPE
+from src.core.adapters.retrieval.constants import (
+    EXCLUDED_APP_ID,
+    RECENT_HISTORY_MESSAGE_LIMIT,
+    USER_ENTITY_TYPE,
+)
 from src.core.adapters.retrieval.metadata import (
     LEGACY_METADATA_FIELDS,
     NEW_METADATA_FIELDS,
@@ -321,7 +327,12 @@ class RetrievalQueries:
         except (ValueError, TypeError, AttributeError):
             return {}
         statement = (
-            select(EndUserInfo.meta_data)
+            select(
+                metadata_read_expression(
+                    EndUserInfo.meta_data,
+                    EndUserInfo.meta_data_new,
+                )
+            )
             .where(EndUserInfo.end_user_id == user_uuid)
             .limit(1)
         )
@@ -399,7 +410,10 @@ class RetrievalQueries:
     ) -> dict | None:
         """The most recent conversation (other than the current one) for RECENT.
 
-        Returns ``{"id": str, "messages": [{"role", "content", "files"}]}`` or
+        Returns the latest ``RECENT_HISTORY_MESSAGE_LIMIT`` messages regardless
+        of whether the write pipeline has already consumed them, in
+        chronological order, as
+        ``{"id": str, "messages": [{"role", "content", "files"}]}``. Returns
         ``None`` when the user has no eligible conversation/messages.
         """
 
@@ -416,10 +430,7 @@ class RetrievalQueries:
         if excluded_id is not None:
             conditions.append(Conversation.id != excluded_id)
         conversation_statement = (
-            select(
-                Conversation.id,
-                Conversation.write_cursor,
-            )
+            select(Conversation.id)
             .where(*conditions)
             .order_by(Conversation.updated_at.desc())
             .limit(1)
@@ -428,20 +439,24 @@ class RetrievalQueries:
             conversation = (await session.execute(conversation_statement)).first()
             if conversation is None:
                 return None
-            conversation_uuid, cursor = conversation
+            conversation_uuid = conversation[0]
             messages_statement = (
                 select(
                     MemoryMessage.role,
                     MemoryMessage.content,
                     MemoryMessage.files,
                 )
-                .where(
-                    MemoryMessage.conversation_id == conversation_uuid,
-                    MemoryMessage.message_seq > int(cursor or 0),
+                .where(MemoryMessage.conversation_id == conversation_uuid)
+                .order_by(
+                    MemoryMessage.message_seq.desc(),
+                    MemoryMessage.created_at.desc(),
+                    MemoryMessage.id.desc(),
                 )
-                .order_by(MemoryMessage.message_seq)
+                .limit(RECENT_HISTORY_MESSAGE_LIMIT)
             )
-            messages = (await session.execute(messages_statement)).all()
+            messages = list(
+                reversed((await session.execute(messages_statement)).all())
+            )
         if not messages:
             return None
         return {

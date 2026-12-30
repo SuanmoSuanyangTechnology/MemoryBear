@@ -6,6 +6,7 @@ import asyncio
 import logging
 import mimetypes
 import uuid
+from functools import partial
 from typing import Annotated, Any, cast
 from urllib.parse import quote
 
@@ -18,6 +19,9 @@ from ...errors import KnowledgeError
 from ...infrastructure.streaming import ClosingStreamingResponse
 from ...services import document as document_service
 from ...services import file as file_service
+from ...services import knowledge as knowledge_service
+from ...services.chunk_policy import confirm_pending_document
+from ...services.document_v1 import restore_index_status
 from ...services.knowledge_file_storage import KnowledgeFileStorage
 from ...services.knowledge_metadata import KnowledgeMetadataService
 from ...tasks.dispatch import TaskDispatcher
@@ -28,6 +32,12 @@ from ..dependencies import (
     get_runtime,
     get_source,
     is_manager_request,
+)
+from ..error_handlers import request_locale
+from ..permission_dependencies import (
+    KNOWLEDGE_READ,
+    require_knowledge_action,
+    require_knowledge_optional_download,
 )
 from ..query_validation import localized_query_validation
 from ..schemas.chunk import KnowledgeRetrievalSource
@@ -70,6 +80,7 @@ async def _require_document(
 @router.get(
     "/{kb_id}/documents",
     response_model=SuccessEnvelope[dict[str, Any]],
+    dependencies=[Depends(KNOWLEDGE_READ)],
 )
 async def get_documents(
     request: Request,
@@ -88,7 +99,7 @@ async def get_documents(
     async with runtime.database.async_session() as db:
         total, items = await document_service.list_documents(
             db,
-            kb_id,
+            await knowledge_service.get_knowledge(db, kb_id, principal),
             principal,
             parent_id=parent_id,
             page=page,
@@ -98,6 +109,7 @@ async def get_documents(
             keywords=keywords,
             document_ids=document_ids,
             include_wiki_count=include_wiki_count and is_manager_request(request),
+            project=partial(document_service.document_to_data, locale=request_locale(request)),
         )
     return _success(
         request,
@@ -117,6 +129,7 @@ async def get_documents(
 @router.post(
     "/document",
     response_model=SuccessEnvelope[dict[str, Any]],
+    dependencies=[Depends(require_knowledge_action("upload"))],
 )
 async def create_document(
     request: Request,
@@ -126,7 +139,7 @@ async def create_document(
 ) -> SuccessEnvelope[dict[str, Any]]:
     async with runtime.database.async_session() as db:
         document = await document_service.create_document(db, create_data, principal)
-        data = document_service.document_to_data(document)
+        data = document_service.document_to_data(document, locale=request_locale(request))
     return _success(
         request,
         data,
@@ -134,7 +147,11 @@ async def create_document(
     )
 
 
-@router.get("/{document_id}", response_model=SuccessEnvelope[dict[str, Any]])
+@router.get(
+    "/{document_id}",
+    response_model=SuccessEnvelope[dict[str, Any]],
+    dependencies=[Depends(KNOWLEDGE_READ)],
+)
 async def get_document(
     request: Request,
     document_id: uuid.UUID,
@@ -145,7 +162,10 @@ async def get_document(
         document = await document_service.get_document(db, document_id, principal)
         if document is None:
             raise document_service._not_found()
-        data = document_service.document_to_data(document)
+        data = await document_service.document_detail_data(
+            db, document, principal,
+            project=partial(document_service.document_to_data, locale=request_locale(request)),
+        )
     return _success(
         request,
         data,
@@ -156,6 +176,7 @@ async def get_document(
 @router.put(
     "/{document_id}",
     response_model=SuccessEnvelope[dict[str, Any]],
+    dependencies=[Depends(require_knowledge_action("save_config"))],
 )
 async def update_document(
     request: Request,
@@ -171,18 +192,27 @@ async def update_document(
             update_data,
             principal,
         )
+    indexed = 0
     if plan.status_changed:
-        await document_service.change_document_status(
-            await runtime.elasticsearch.client(),
+        indexed = await document_service.change_document_status(
+            runtime,
             plan.knowledge_id,
             plan.document_id,
-            plan.update_fields["status"],
+            int(plan.update_fields["status"]),
         )
     async with runtime.database.async_session() as db:
-        document, wiki_pages, wiki_delivery, graph_config = (
-            await document_service.apply_document_update(db, plan, principal)
+        try:
+            document, wiki_pages, wiki_delivery, graph_config = (
+                await document_service.apply_document_update(db, plan, principal)
+            )
+        except document_service.DocumentLockConflict:
+            if indexed:
+                await restore_index_status(runtime, plan.knowledge_id, document_id)
+            raise
+        data = await document_service.document_detail_data(
+            db, document, principal,
+            project=partial(document_service.document_to_data, locale=request_locale(request)),
         )
-        data = document_service.document_to_data(document)
     from ...services.wiki.execution import publish_map, publish_pages
 
     await asyncio.to_thread(publish_pages, runtime, plan.knowledge_id, wiki_pages)
@@ -206,6 +236,7 @@ async def update_document(
     "/{document_id}",
     response_model=SuccessEnvelope[None],
     responses=SERVICE_UNAVAILABLE_RESPONSE,
+    dependencies=[Depends(require_knowledge_action("delete"))],
 )
 async def delete_document(
     request: Request,
@@ -213,55 +244,23 @@ async def delete_document(
     principal: Annotated[Principal, Depends(get_principal)],
     runtime: Annotated[ProcessRuntime, Depends(get_runtime)],
 ) -> SuccessEnvelope[None]:
+    from ...services.chunk_document_deletion import request_deletion
+
     async with runtime.database.async_session() as db:
-        snapshot = await document_service.prepare_document_deletion(
-            db,
-            document_id,
-            principal,
-        )
-    redis = await runtime.redis.client()
-    search = await runtime.elasticsearch.client()
-
-    async def delete_search() -> None:
-        await document_service.delete_document_search_data(
-            search,
-            snapshot.knowledge_id,
-            snapshot.document_id,
-        )
-
-    async def refresh_assets() -> document_service.DocumentDeletionSnapshot:
-        async with runtime.database.async_session() as db:
-            return await document_service.prepare_document_deletion(db, document_id, principal)
-
-    async def delete_records(final_snapshot: document_service.DocumentDeletionSnapshot) -> None:
-        async with runtime.database.async_session() as db:
-            wiki_pages = await document_service.delete_document_records(db, final_snapshot)
-        from ...services.wiki.execution import publish_pages
-
-        try:
-            await asyncio.to_thread(publish_pages, runtime, final_snapshot.knowledge_id, wiki_pages)
-        except Exception as exc:
-            logger.error(
-                "Document deleted; Wiki cleanup dispatch failed kb_id=%s page_ids=%s error_type=%s",
-                final_snapshot.knowledge_id, wiki_pages, type(exc).__name__,
-            )
-
-    await document_service.delete_document_resources(
-        snapshot,
-        redis=redis,
-        dispatcher=TaskDispatcher(runtime=runtime),
-        storage=KnowledgeFileStorage(runtime.storage),
-        delete_search=delete_search,
-        delete_records=delete_records,
-        refresh_assets=refresh_assets,
-    )
+        async with db.begin():
+            kb_id = await document_service.prepare_document_deletion(db, document_id, principal)
+            await db.run_sync(request_deletion, kb_id, document_id)
     return _success(
         request,
-        msg="The document has been successfully deleted",
+        msg="Document removed from access. Cleanup accepted.",
     )
 
 
-@router.post("/{document_id}/chunks", response_model=SuccessEnvelope[dict[str, Any]])
+@router.post(
+    "/{document_id}/chunks",
+    response_model=SuccessEnvelope[dict[str, Any]],
+    dependencies=[Depends(require_knowledge_action("reparse"))],
+)
 async def parse_documents(
     request: Request,
     document_id: uuid.UUID,
@@ -286,6 +285,9 @@ async def parse_documents(
                 if document_service.document_configuration(document).doc_type == "qa" else None
             ),
         )
+        if document.chunk_policy_pending:
+            await confirm_pending_document(db, document)
+            await db.commit()
     result = await document_service.claim_and_dispatch_parse(
         runtime,
         TaskDispatcher(runtime=runtime),
@@ -305,6 +307,7 @@ async def parse_documents(
 @router.post(
     "/metadata/batch",
     response_model=SuccessEnvelope[dict[str, Any]],
+    dependencies=[Depends(require_knowledge_action("configure"))],
 )
 async def batch_update_document_metadata(
     request: Request,
@@ -330,6 +333,7 @@ async def batch_update_document_metadata(
 @router.put(
     "/{document_id}/metadata",
     response_model=SuccessEnvelope[dict[str, Any]],
+    dependencies=[Depends(require_knowledge_action("configure"))],
 )
 async def update_document_metadata(
     request: Request,
@@ -350,20 +354,35 @@ async def update_document_metadata(
     return _success(request, result, "文档元数据更新成功")
 
 
-@router.get("/{document_id}/metadata", response_model=SuccessEnvelope[dict[str, Any]])
+@router.get(
+    "/{document_id}/metadata",
+    response_model=SuccessEnvelope[dict[str, Any]],
+    dependencies=[Depends(KNOWLEDGE_READ)],
+)
 async def get_document_metadata(
     request: Request,
     document_id: uuid.UUID,
     principal: Annotated[Principal, Depends(get_principal)],
     runtime: Annotated[ProcessRuntime, Depends(get_runtime)],
+    include_unbound: Annotated[
+        bool,
+        Query(description="在 fields 中包含未绑定的知识库自定义字段，其 value 为 null"),
+        WrapValidator(partial(localized_query_validation, field="include_unbound")),
+    ] = False,
 ) -> SuccessEnvelope[dict[str, Any]]:
     async with runtime.database.async_session() as db:
         await _require_document(db, document_id, principal)
-        result = await KnowledgeMetadataService.get_document_metadata_async(db, document_id)
+        result = await KnowledgeMetadataService.get_document_metadata_async(
+            db, document_id, include_unbound=include_unbound,
+        )
     return _success(request, result, "获取文档元数据成功")
 
 
-@router.post("/{document_id}/metadata", response_model=SuccessEnvelope[dict[str, Any]])
+@router.post(
+    "/{document_id}/metadata",
+    response_model=SuccessEnvelope[dict[str, Any]],
+    dependencies=[Depends(require_knowledge_action("configure"))],
+)
 async def delete_document_metadata(
     request: Request,
     document_id: uuid.UUID,
@@ -381,7 +400,10 @@ async def delete_document_metadata(
     return _success(request, result, "文档元数据删除成功")
 
 
-@download_router.get("/{document_id}/download")
+@download_router.get(
+    "/{document_id}/download",
+    dependencies=[Depends(require_knowledge_optional_download)],
+)
 async def download_document(
     document_id: uuid.UUID,
     principal: Annotated[Principal | None, Depends(get_optional_principal)],

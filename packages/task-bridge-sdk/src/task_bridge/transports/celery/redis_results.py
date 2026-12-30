@@ -86,6 +86,12 @@ def _async_pool_params(
     params["socket_timeout"] = socket_timeout
     params["socket_connect_timeout"] = socket_connect_timeout
     params["decode_responses"] = False
+    # Celery's connparams never carry a protocol, and redis-py 8 defaults to
+    # RESP3: every connection would open with ``HELLO 3``. Proxies in front of
+    # Redis (cloud Redis proxies, Codis, Twemproxy) reject HELLO, so the
+    # handshake only pays a failed round trip and a fallback warning per
+    # connection. The readers use plain commands only, so pin RESP2.
+    params["protocol"] = 2
     params["connection_class"] = _async_connection_class(url, sync_class)
     return params
 
@@ -170,6 +176,7 @@ class RedisResultReader:
                 socket_connect_timeout=socket_connect_timeout,
                 max_connections=max_connections,
                 decode_responses=False,
+                protocol=2,
             )
             pubsub_client = Redis.from_url(
                 str(url),
@@ -177,6 +184,7 @@ class RedisResultReader:
                 socket_connect_timeout=socket_connect_timeout,
                 max_connections=1,
                 decode_responses=False,
+                protocol=2,
             )
         return cls(backend, client, pubsub_client=pubsub_client)
 

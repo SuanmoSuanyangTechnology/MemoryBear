@@ -92,6 +92,7 @@ class OutboxWiring:
         return CleanupOutboxUseCase(
             store=self._dependencies.store,
             batch_size=self._dependencies.settings.outbox_batch_size,
+            max_iterations=self._dependencies.settings.outbox_cleanup_max_iterations,
         )
 
 

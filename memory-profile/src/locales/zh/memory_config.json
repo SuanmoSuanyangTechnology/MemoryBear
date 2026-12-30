@@ -61,7 +61,7 @@
     "missing_config_id": "缺少必需参数: config_id",
     "invalid_parameter_with_error": "参数错误: {error}",
     "no_fields_to_update": "请至少提供一个需要更新的字段",
-    "no_fields_to_update_detail": "config_name, config_desc, scene_id 均为空",
+    "no_fields_to_update_detail": "config_name, config_desc 均为空",
     "preview_case_invalid": "preview_case 参数不正确",
     "preview_case_invalid_detail": "unsupported preview_case"
   },

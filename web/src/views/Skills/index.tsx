@@ -15,12 +15,14 @@ import { Kind, type Skill, type SkillQuery, type Statistic } from './types';
 import { isPlugin } from './utils';
 import MoreDropdown from '@/components/MoreDropdown'
 import { deleteInstallations } from '@/api/resourceCenter';
+import { usePermission } from '@/hooks/usePermission';
 
 type AllKind = Kind | 'all'
 
 /** Skill list in resource center; pagination and search are handled by PageScrollList via API requests. */
 const Skills = () => {
   const { t } = useTranslation();
+  const { hasAction } = usePermission();
   const { message, modal } = App.useApp();
   const [importOpen, setImportOpen] = useState(false);
   const detailRef = useRef<SkillDetailRef>(null);
@@ -114,7 +116,7 @@ const Skills = () => {
             placeholder={t('skills.searchPackage')}
             onSearch={setSearch}
           />
-          <Button type="primary" onClick={() => setImportOpen(true)}>{t('skills.scrollRegion')}</Button>
+          {hasAction('business.resources:skill:import') && <Button type="primary" onClick={() => setImportOpen(true)}>{t('skills.scrollRegion')}</Button>}
         </Flex>
       </Flex>
       <Flex role="region" aria-label={t('skills.importPackageAction')} vertical className="rb:min-h-0 rb:flex-1">
@@ -172,19 +174,19 @@ const Skills = () => {
                       label: t('common.view'),
                       onClick: () => handleViewDetail(item),
                     },
-                    {
+                    ...(hasAction('business.resources:skill:export') ? [{
                       key: 'export',
                       icon: <div className="rb:size-3.5 rb:bg-cover rb:bg-[url('@/assets/images/knowledgeBase/export.svg')]" />,
                       label: t('skills.exportPackage'),
                       onClick: () => handleExport(item),
-                    },
-                    {
+                    }] : []),
+                    ...(hasAction('business.resources:skill:delete') ? [{
                       key: 'delete',
                       danger: true,
                       icon: <div className="rb:size-4 rb:bg-cover rb:cursor-pointer rb:bg-[url('@/assets/images/common/delete_red_big.svg')]" />,
                       label: t('common.delete'),
                       onClick: () => handleDelete(item),
-                    },
+                    }] : []),
                   ]}
                 />}
                 onClick={() => handleViewDetail(item)}

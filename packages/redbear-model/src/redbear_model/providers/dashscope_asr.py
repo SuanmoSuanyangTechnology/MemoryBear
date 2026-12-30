@@ -41,11 +41,13 @@ from redbear_model.media_contracts import (
     validate_media_url,
 )
 from redbear_model.providers._sync_deadline import run_with_timeout
-from redbear_model.providers.dashscope import resolve_dashscope_native_base_address
+from redbear_model.providers.dashscope import (
+    DASHSCOPE_NATIVE_BASE,
+    resolve_dashscope_native_base_address,
+)
 from redbear_model.runtime.client_pool import ModelClientPool
 from redbear_model.telemetry import current_provider_failure_reporter
 
-_DEFAULT_BASE = "https://dashscope.aliyuncs.com/api/v1"
 _MAX_REDIRECTS = 3
 _IDENTIFIER = re.compile(r"[A-Za-z0-9_.:-]{1,128}\Z")
 
@@ -56,7 +58,7 @@ def _safe_identifier(value: object) -> str | None:
 
 def resolve_dashscope_asr_base_address(value: str | None) -> str:
     """Validate and normalize a DashScope ASR API root without network I/O."""
-    value = value or _DEFAULT_BASE
+    value = value or DASHSCOPE_NATIVE_BASE
     validate_media_url(value)
     parsed = urlsplit(value)
     if parsed.query or parsed.path.rstrip("/") not in {
@@ -467,6 +469,15 @@ class DashScopeASRAdapter:
             url = (
                 _object(result).get("transcription_url") if result is not None else None
             )
+            # 旧版使用 result，新版文件转写按输入文件返回 results。
+            # 本适配器每次只提交一个文件，不能把其他子任务的结果当作当前文件。
+            if not url and normalized == AudioTaskStatus.SUCCEEDED and "results" in output:
+                results = _list(output["results"])
+                if len(results) != 1:
+                    raise ValueError("Expected exactly one ASR result")
+                item = _object(results[0])
+                if item.get("subtask_status") == "SUCCEEDED":
+                    url = item.get("transcription_url")
             if url is not None and not isinstance(url, str):
                 raise ValueError("Invalid result reference")
             return AudioTask(

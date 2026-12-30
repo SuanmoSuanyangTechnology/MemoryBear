@@ -117,27 +117,29 @@ class PostgresOutboxStore(OutboxStore):
                 other.c.status == PROCESSING,
             )
         )
-        # "No earlier pending row for this node" keeps the per-node queue serial.
-        has_earlier_pending = sa.exists(
-            sa.select(1).where(
-                other.c.label == events.c.label,
-                other.c.node_id == events.c.node_id,
-                other.c.status == PENDING,
-                other.c.sequence < events.c.sequence,
-            )
+        # The per-node queue head is the only claimable pending row for that node.
+        # ``sequence`` is unique and NOT NULL, so "sequence equals the node's
+        # minimum pending sequence" is equivalent to "no earlier pending sibling"
+        # while letting the min/max lookups use ix_memory_outbox_pending_node
+        # (label, node_id, sequence) WHERE status = 'pending'.
+        node_queue = events.alias("node_queue")
+        same_node_pending = (
+            node_queue.c.label == events.c.label,
+            node_queue.c.node_id == events.c.node_id,
+            node_queue.c.status == PENDING,
+        )
+        first_pending = (
+            sa.select(sa.func.min(node_queue.c.sequence))
+            .where(*same_node_pending)
+            .scalar_subquery()
         )
         # The node's queue tip bounds what this projection already covers. It has
         # to be read by the claim statement itself: a row enqueued between two
         # statements could have committed its Neo4j write after our read, and
         # superseding it would drop an update.
-        node_queue = events.alias("node_queue")
         queue_tip = (
             sa.select(sa.func.max(node_queue.c.sequence))
-            .where(
-                node_queue.c.label == events.c.label,
-                node_queue.c.node_id == events.c.node_id,
-                node_queue.c.status == PENDING,
-            )
+            .where(*same_node_pending)
             .scalar_subquery()
         )
         claimed: list[OutboxEvent] = []
@@ -147,8 +149,8 @@ class PostgresOutboxStore(OutboxStore):
                     sa.select(events, queue_tip.label("queue_tip"))
                     .where(
                         events.c.status == PENDING,
+                        events.c.sequence == first_pending,
                         ~has_processing,
-                        ~has_earlier_pending,
                     )
                     .order_by(events.c.sequence)
                     .limit(limit)

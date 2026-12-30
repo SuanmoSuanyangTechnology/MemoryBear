@@ -1,117 +1,93 @@
-import { forwardRef, useImperativeHandle, useState } from 'react';
-import { message, Tabs, type TabsProps, Flex } from 'antd';
+import { forwardRef, useEffect, useImperativeHandle, useState, type FC } from 'react';
+import { App, Button, Flex, Form } from 'antd';
 import { useTranslation } from 'react-i18next';
 import RbModal from '@/components/RbModal';
 import RbMarkdown from '@/components/Markdown';
 import './index.css'
 
+/** Adapter so Form.Item can inject `content` / `onContentChange` into RbMarkdown. */
+const ChunkMarkdownEditor: FC<{ placeholder: string; content?: string; onContentChange?: (value: string) => void }> = ({
+  placeholder,
+  content,
+  onContentChange,
+}) => (
+  <RbMarkdown
+    content={content ?? ''}
+    showHtmlComments
+    editable
+    rows={6}
+    placeholder={placeholder}
+    onContentChange={onContentChange}
+  />
+);
+
 export interface InsertModalRef {
-  handleOpen: (documentId: string, initialContent?: string, chunkId?: string, parentChunkId?: string) => void;
+  handleOpen: (
+    documentId: string,
+    initialContent?: string,
+    chunkId?: string,
+    parentChunkId?: string,
+  ) => void;
   handleClose: () => void;
 }
 
 interface InsertModalProps {
-  onInsert?: (documentId: string, content: string | Record<string, string>, chunkId?: string, parentChunkId?: string) => Promise<boolean>;
+  onInsert?: (documentId: string, content: string, chunkId?: string, parentChunkId?: string) => Promise<boolean>;
   onSuccess?: () => void;
-  isParentChildMode?: boolean;
-  /** Parser mode, 1 means QA format */
-  parserMode?: number;
 }
 
-const InsertModal = forwardRef<InsertModalRef, InsertModalProps>(({ onInsert, onSuccess, isParentChildMode, parserMode = 0 }, ref) => {
+/** Add/edit a chunk with a plain text editor. QA mode is intentionally not exposed here. */
+const InsertModal = forwardRef<InsertModalRef, InsertModalProps>(({ onInsert, onSuccess }, ref) => {
   const { t } = useTranslation();
+  const { message } = App.useApp()
+  const [form] = Form.useForm<{ content: string }>();
+  const content = Form.useWatch('content', form) || '';
   const [visible, setVisible] = useState(false);
   const [loading, setLoading] = useState(false);
   const [documentId, setDocumentId] = useState<string>('');
-  const [content, setContent] = useState<string>('');
+  const [initialContent, setInitialContent] = useState<string>('');
   const [chunkId, setChunkId] = useState<string | undefined>(undefined);
   const [isEditMode, setIsEditMode] = useState(false);
-  const [activeTab, setActiveTab] = useState<string>('normalMode');
-  const [mode, setMode] = useState(0); // 0: 普通模式, 1: QA模式
-  const [question, setQuestion] = useState<string>('');
-  const [answer, setAnswer] = useState<string>('');
   const [parentChunkId, setParentChunkId] = useState<string | undefined>(undefined);
 
-  const handleOpen = (docId: string, initialContent?: string, chunkIdParam?: string, parentChunkId?: string) => {
+  useEffect(() => {
+    if (!visible) return;
+    form.resetFields();
+    form.setFieldsValue({ content: initialContent });
+  }, [visible, initialContent, form]);
+
+  const handleOpen = (
+    docId: string,
+    initialContentParam?: string,
+    chunkIdParam?: string,
+    parentChunkIdParam?: string,
+  ) => {
     setDocumentId(docId);
-    handleContent(initialContent || '')
+    setInitialContent(initialContentParam || '');
     setChunkId(chunkIdParam);
-    setIsEditMode(!!initialContent);
+    setParentChunkId(parentChunkIdParam);
+    setIsEditMode(!!chunkIdParam);
     setVisible(true);
-    setParentChunkId(parentChunkId);
   };
 
   const handleClose = () => {
     setVisible(false);
-    setContent('');
+    setInitialContent('');
     setDocumentId('');
     setChunkId(undefined);
-    setIsEditMode(false);
-    setActiveTab('normalMode');
-    setMode(0);
-    setQuestion('');
-    setAnswer('');
     setParentChunkId(undefined);
-  };
-
-  // 解析 QA 格式内容
-  const parseQAContent = (content: string) => {
-    if (!content || parserMode !== 1) return null;
-    console.log('content', content)
-    const qaRegex = /(?:question:|Q:)\s*(.*?)\s*(?:answer:|A:)\s*(.*?)$/s;
-    const match = content.match(qaRegex);
-    
-    if (match) {
-      const question = match[1]?.trim() || '';
-      const answer = match[2]?.trim() || '';
-      return { question, answer };
-    }
-    
-    return null;
-  };
-
-  const handleContent = (value: string) => {
-    if (value === '') return;
-    const qaContent = parseQAContent(value);
-    if (qaContent) {
-      setMode(1); // 1 表示 QA 模式
-      setQuestion(qaContent.question);
-      setAnswer(qaContent.answer);
-      setContent(qaContent.answer); // 保持原始内容用于提交
-      setActiveTab('qaMode')
-    } else {
-      setMode(0);
-      setAnswer(value)
-      setContent(value);
-      setActiveTab('normalMode')
-    }
-  };
-  const handleTabsChange = (key: string) => {
-    if(key === 'qaMode'){
-      setMode(1);
-    }else{
-      setMode(0);
-    }
-    setActiveTab(key);
-  };
-  // 获取当前要提交的内容
-  const getCurrentContent = () => {
-    if (mode === 1) {
-      // return `Q: ${question}\n A: ${answer}`;
-      return {
-      "question": question?.trim(),
-      "answer": answer?.trim()
-    }
-    }
-    return content?.trim();
+    setIsEditMode(false);
   };
 
   const handleOk = async () => {
-    const currentContent = getCurrentContent();
-    if ((typeof currentContent === 'object' && !currentContent.question && !!currentContent.answer) || (typeof currentContent === 'string' && !currentContent)) {
-      message.warning(t('knowledgeBase.pleaseEnterContent'));
+    let values: { content: string };
+    try {
+      values = await form.validateFields();
+    } catch {
       return;
     }
+
+    const trimmedContent = (values.content || '').trim();
 
     if (!documentId) {
       message.error(t('knowledgeBase.documentIdRequired'));
@@ -121,108 +97,64 @@ const InsertModal = forwardRef<InsertModalRef, InsertModalProps>(({ onInsert, on
     setLoading(true);
     try {
       if (onInsert) {
-        const success = await onInsert(documentId, currentContent, chunkId, parentChunkId);
+        const success = await onInsert(documentId, trimmedContent, chunkId, parentChunkId);
         if (success) {
-          const successMsg = isEditMode 
-            ? (t('knowledgeBase.updateSuccess'))
-            : (t('knowledgeBase.insertSuccess'));
-          message.success(successMsg);
+          message.success(isEditMode ? t('knowledgeBase.updateSuccess') : t('knowledgeBase.insertSuccess'));
           handleClose();
           onSuccess?.();
-        } else {
-          const errorMsg = isEditMode
-            ? (t('knowledgeBase.updateFailed'))
-            : (t('knowledgeBase.insertFailed'));
-          message.error(errorMsg);
         }
       }
     } catch (error) {
       console.error('Operation failed:', error);
-      const errorMsg = isEditMode
-        ? (t('knowledgeBase.updateFailed'))
-        : (t('knowledgeBase.insertFailed'));
-      message.error(errorMsg);
     } finally {
       setLoading(false);
     }
   };
 
-  // 暴露给父组件的方法
+  // Methods exposed to the parent component
   useImperativeHandle(ref, () => ({
     handleOpen,
     handleClose,
   }));
 
-  // 构建标签页项目
-  const tabItems: TabsProps['items'] = [
-      {
-      key: 'normalMode',
-      label: t('knowledgeBase.normalMode'),
-      children: (
-        // <div className='rb:border rb:border-[#D9D9D9] rb:rounded rb:p-4 rb:min-h-[280px] rb:max-h-[400px] rb:overflow-y-auto rb:bg-white'>
-          <RbMarkdown 
-            content={content} 
-            showHtmlComments={true} 
-            editable={true}
-            onContentChange={setContent}
-          />
-        // </div>
-      ),
-    },
-    {
-      key: 'qaMode',
-      label: t('knowledgeBase.qaMode'),
-      disabled: isParentChildMode,
-      children: (
-        // QA 模式的编辑界面
-        <Flex vertical gap={16}>
-          <div>
-            <div className='rb:w-full rb:font-medium rb:leading-8 rb:mb-2'>{t('knowledgeBase.question')}</div>
-            {/* <div className='rb:border rb:border-[#D9D9D9] rb:rounded rb:p-4 rb:min-h-[120px] rb:max-h-[200px] rb:overflow-y-auto rb:bg-white'> */}
-              <RbMarkdown 
-                content={question} 
-                showHtmlComments={true} 
-                editable={true}
-                onContentChange={setQuestion}
-              />
-            {/* </div> */}
-          </div>
-          <div>
-            <div className='rb:w-full rb:font-medium rb:leading-8 rb:mb-2'>{t('knowledgeBase.answer')}</div>
-            {/* <div className='rb:border rb:border-[#D9D9D9] rb:rounded rb:p-4 rb:min-h-[120px] rb:max-h-[200px] rb:overflow-y-auto rb:bg-white'> */}
-              <RbMarkdown 
-                content={answer} 
-                showHtmlComments={true} 
-                editable={true}
-                onContentChange={setAnswer}
-              />
-            {/* </div> */}
-          </div>
-        </Flex>
-      ) 
-    }
-
-  ];
-
   return (
     <RbModal
-      title={isEditMode 
-        ? (t('knowledgeBase.editContent'))
-        : (t('knowledgeBase.insertContent'))
-      }
+      title={isEditMode ? t('knowledgeBase.editChunk') : t('knowledgeBase.addChunk')}
       open={visible}
       onCancel={handleClose}
-      onOk={handleOk}
-      confirmLoading={loading}
-      okText={t('common.confirm')}
-      cancelText={t('common.cancel')}
-      width={600}
+      width={640}
+      footer={(
+        <Flex align="center" justify="flex-end" gap={8}>
+          <Button onClick={handleClose}>{t('common.cancel')}</Button>
+          <Button
+            type="primary"
+            loading={loading}
+            onClick={handleOk}
+          >
+            {isEditMode ? t('common.save') : t('common.create')}
+          </Button>
+        </Flex>
+      )}
     >
-      <Tabs
-        activeKey={activeTab}
-        onChange={handleTabsChange}
-        items={tabItems}
-      />
+      {!isEditMode && (
+        <p className="rb:mb-3 rb:text-[13px] rb:leading-5 rb:text-[#5B6167]">
+          {t('knowledgeBase.chunkHint')}
+        </p>
+      )}
+      <Form form={form} layout="vertical" preserve={false}>
+        <Form.Item
+          name="content"
+          valuePropName="content"
+          trigger="onContentChange"
+          className="rb:mb-0!"
+          rules={[{ required: true, whitespace: true, message: t('knowledgeBase.pleaseEnterContent') }]}
+        >
+          <ChunkMarkdownEditor placeholder={t('knowledgeBase.chunkContentPlaceholder')} />
+        </Form.Item>
+      </Form>
+      <div className="rb:mt-1 rb:text-right rb:text-[12px] rb:leading-4.5 rb:text-[#86909C]">
+        {content.length}
+      </div>
     </RbModal>
   );
 });

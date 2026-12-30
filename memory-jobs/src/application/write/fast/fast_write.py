@@ -23,6 +23,8 @@ from dataclasses import dataclass, replace
 from datetime import datetime
 from typing import Any
 
+from redbear_model.errors import RemoteInvokeCancelledError
+
 from src.application.write.dialogue_ids import build_dialogue_id
 from src.application.write.fast.scene_boundary import LLM_FALLBACK_FAILED_CONTINUE
 
@@ -37,6 +39,12 @@ CONTENT_WARN_THRESHOLD = 8_000
 EMBED_TIMEOUT_SECONDS = 15.0
 EMOTION_TIMEOUT_SECONDS = 3.0
 SCENE_TIMEOUT_SECONDS = 5.0
+
+#: The classifier enforces the shared emotion budget (GPUStack plus fallback)
+#: itself. This guard only reclaims a branch thread that outlived it - a
+#: blocking fallback call cannot be cancelled - so it must never fire first and
+#: truncate a result the classifier was about to return.
+EMOTION_TIMEOUT_GRACE_SECONDS = 0.5
 
 #: Punctuation-only content carries no memory and is dropped before embedding.
 _PUNCT_PATTERN = re.compile(
@@ -89,6 +97,7 @@ def detect_language(text: str, fallback: str) -> str:
 def should_backfill_on_fast_side(
     previous_write_mode: str | None,
     previous_emotion: object,
+    previous_emotion_score: object,
     emotion: object,
     emotion_score: object,
 ) -> bool:
@@ -97,13 +106,14 @@ def should_backfill_on_fast_side(
     A fast write that arrives after the normal pipeline already wrote the
     Dialogue must not rewrite the content, but it may fill the Statement
     emotions the normal write could not compute — only when the node was
-    ``normal`` before this write, carried no emotion then, and this write
-    produced a real BERT result.
+    ``normal`` before this write, carried no emotion then (the API treats a
+    missing code *or* a missing score as "none"), and this write produced a
+    real classification result.
     """
 
     return (
         previous_write_mode == NORMAL_WRITE_MODE
-        and previous_emotion is None
+        and (previous_emotion is None or previous_emotion_score is None)
         and emotion is not None
         and emotion_score is not None
     )
@@ -141,6 +151,10 @@ class FastWriteResult:
     scene_decision: str | None = None
     scene_summary_task_id: str | None = None
     stages: tuple[str, ...] = ()
+    #: Whether this attempt actually wrote the Dialogue content/vector (false
+    #: when a concurrent normal write already owns the node). Internal alert
+    #: gating; not part of the task response payload.
+    content_written: bool = True
 
     def as_dict(self) -> dict[str, Any]:
         return {
@@ -165,7 +179,7 @@ class FastWriteMemoryUseCase:
         embed: Callable[[str], list[float] | None],
         write: Callable[[dict[str, Any]], Any],
         classify_emotion: Callable[[str, str], Any] | None = None,
-        backfill_emotions: Callable[[str, str, str, Any, Any], int] | None = None,
+        backfill_emotions: Callable[..., int] | None = None,
         project_activity: Callable[[str, str, str], bool] | None = None,
         embed_timeout_seconds: float = EMBED_TIMEOUT_SECONDS,
         emotion_timeout_seconds: float = EMOTION_TIMEOUT_SECONDS,
@@ -241,7 +255,22 @@ class FastWriteMemoryUseCase:
         dialogue = self._build_dialogue(
             request, content, embedding, dialog_id, emotion, emotion_score
         )
-        previous = self._write(dialogue)
+        try:
+            previous = self._write(dialogue)
+        except Exception as exc:
+            state = getattr(exc, "dialogue_write_state", None)
+            if isinstance(state, Mapping):
+                # The primary write committed before the projection failed; let
+                # the executor know whether this attempt lacked an embedding.
+                exc.embedding_missing = embedding is None  # type: ignore[attr-defined]
+            raise
+        # Default to False: a missing pre-write state means the write result is
+        # unknown, so never claim the Dialogue content/vector was written.
+        content_written = False
+        if isinstance(previous, Mapping):
+            wrote = previous.get("content_written")
+            if isinstance(wrote, bool):
+                content_written = wrote
         backfilled = self._backfill(request, dialogue, previous, emotion, emotion_score)
         projected = False
         if self._project_activity is not None:
@@ -259,6 +288,7 @@ class FastWriteMemoryUseCase:
             activity_projected=bool(projected),
             scene_decision=decision,
             stages=("clean", "embed", "emotion", "scene", "merge"),
+            content_written=content_written,
         )
 
     def _collect(
@@ -341,8 +371,9 @@ class FastWriteMemoryUseCase:
         state = previous if isinstance(previous, Mapping) else None
         prev_mode = state.get("write_mode") if state else None
         prev_emotion = state.get("emotion") if state else None
+        prev_score = state.get("emotion_score") if state else None
         if not should_backfill_on_fast_side(
-            prev_mode, prev_emotion, emotion, emotion_score
+            prev_mode, prev_emotion, prev_score, emotion, emotion_score
         ):
             return 0
         try:
@@ -350,7 +381,10 @@ class FastWriteMemoryUseCase:
                 request.end_user_id, dialogue["id"], emotion, emotion_score
             )
         except Exception as exc:  # noqa: BLE001 - the fast result must survive
-            logger.warning("fast write emotion backfill failed: %s", exc)
+            logger.warning(
+                "fast write emotion backfill failed: dialogue_id=%s error_type=%s",
+                dialogue["id"], type(exc).__name__,
+            )
             return 0
 
     def _emotion(
@@ -360,8 +394,13 @@ class FastWriteMemoryUseCase:
             return None, None
         try:
             result = self._classify_emotion(content, request.message_id)
+        except RemoteInvokeCancelledError:
+            raise
         except Exception as exc:  # noqa: BLE001 - degrade, never fail the write
-            logger.warning("fast write emotion failed: %s", exc)
+            logger.warning(
+                "fast write emotion failed: mid=%s error_type=%s",
+                request.message_id, type(exc).__name__,
+            )
             return None, None
         if result is None:
             return None, None
@@ -393,7 +432,14 @@ class FastWriteMemoryUseCase:
                 exc,
             )
             return None
-        return list(vector) if vector else None
+        if not vector:
+            logger.warning(
+                "fast write embedding returned empty result, degrading to None: "
+                "text_len=%s",
+                len(content),
+            )
+            return None
+        return list(vector)
 
     def _build_dialogue(
         self,
@@ -424,6 +470,7 @@ __all__ = [
     "CONTENT_WARN_THRESHOLD",
     "DROPPED_STATUS",
     "EMBED_TIMEOUT_SECONDS",
+    "EMOTION_TIMEOUT_GRACE_SECONDS",
     "EMOTION_TIMEOUT_SECONDS",
     "FastWriteMemoryUseCase",
     "FastWriteRequest",

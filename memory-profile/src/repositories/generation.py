@@ -16,6 +16,15 @@ import sqlalchemy as sa
 from sqlalchemy import select
 from task_bridge.metadata_migration import metadata_read_expression
 
+from src.infrastructure.cypher.entity import (
+    INTEREST_ENTITY_CANDIDATES,
+    RAW_ENTITY_TAGS_QUERY,
+)
+from src.infrastructure.cypher.statement import (
+    INTEREST_STATEMENT_EVIDENCE,
+    RECENT_STATEMENTS_QUERY,
+    RECENT_USER_STATEMENTS_QUERY,
+)
 from src.infrastructure.neo4j import Neo4jManager
 from src.infrastructure.postgres import PostgresManager
 from src.models.references import EndUser, EndUserInfo, Workspace
@@ -37,71 +46,6 @@ RAW_TAG_EXCLUDED_NAMES = [
     "John",
     "Maria",
 ]
-
-INTEREST_ENTITY_CANDIDATES = """
-MATCH (s:Statement)-[:REFERENCES_ENTITY]->(e:ExtractedEntity)
-WHERE s.end_user_id = $id
-  AND e.end_user_id = $id
-  AND s.delete_at IS NULL
-  AND e.delete_at IS NULL
-  AND e.id IS NOT NULL
-  AND e.name IS NOT NULL
-  AND (
-    s.speaker IS NULL
-    OR toLower(trim(toString(s.speaker))) = 'user'
-  )
-WITH e.id AS entity_id,
-     trim(toString(e.name)) AS name,
-     coalesce(toString(e.entity_type), '') AS entity_type,
-     count(DISTINCT s.id) AS frequency
-WHERE name <> ''
-  AND NOT (toLower(name) IN $excluded_names)
-  AND NOT name =~ $iso_datetime_pattern
-  AND NOT name =~ $unix_timestamp_pattern
-RETURN entity_id, name, entity_type, frequency
-ORDER BY frequency DESC, toLower(name) ASC, entity_id ASC
-LIMIT $limit
-"""
-
-INTEREST_STATEMENT_EVIDENCE = """
-UNWIND range(0, size($entity_ids) - 1) AS entity_rank
-WITH entity_rank, $entity_ids[entity_rank] AS entity_id
-MATCH (s:Statement)-[:REFERENCES_ENTITY]->(e:ExtractedEntity {id: entity_id})
-WHERE s.end_user_id = $id
-  AND e.end_user_id = $id
-  AND s.delete_at IS NULL
-  AND e.delete_at IS NULL
-  AND s.id IS NOT NULL
-  AND s.statement IS NOT NULL
-  AND trim(toString(s.statement)) <> ''
-  AND (
-    s.speaker IS NULL
-    OR toLower(trim(toString(s.speaker))) = 'user'
-  )
-WITH entity_rank, entity_id, s
-ORDER BY entity_rank ASC,
-         CASE WHEN toLower(trim(toString(s.speaker))) = 'user' THEN 0 ELSE 1 END ASC,
-         coalesce(s.dialog_at, s.created_at) DESC,
-         s.id ASC
-WITH entity_rank, entity_id, collect(s)[0..$per_entity_limit] AS statements
-UNWIND statements AS s
-WITH s, min(entity_rank) AS first_entity_rank
-MATCH (s)-[:REFERENCES_ENTITY]->(related_entity:ExtractedEntity)
-WHERE related_entity.id IN $entity_ids
-  AND related_entity.end_user_id = $id
-  AND related_entity.delete_at IS NULL
-WITH s,
-     first_entity_rank,
-     collect(DISTINCT toString(related_entity.id)) AS related_entity_ids
-RETURN toString(s.id) AS statement_id,
-       [entity_id IN $entity_ids WHERE entity_id IN related_entity_ids] AS entity_ids,
-       substring(trim(toString(s.statement)), 0, $max_chars) AS statement_text
-ORDER BY first_entity_rank ASC,
-         CASE WHEN toLower(trim(toString(s.speaker))) = 'user' THEN 0 ELSE 1 END ASC,
-         coalesce(s.dialog_at, s.created_at) DESC,
-         statement_id ASC
-LIMIT $limit
-"""
 
 
 class MemoryGenerationRepository:
@@ -244,21 +188,8 @@ class GenerationGraphRepository:
     ) -> list[str]:
         """洞察兜底输入：用户最近的有效 Statement 正文。"""
 
-        query = """
-        MATCH (s:Statement)
-        WHERE s.end_user_id = $end_user_id
-          AND s.delete_at IS NULL
-          AND s.speaker = "user"
-          AND coalesce(s.has_unsolved_reference, false) = false
-          AND s.stmt_type IN $statement_types
-          AND s.statement IS NOT NULL
-          AND trim(s.statement) <> ""
-        RETURN s.statement AS statement
-        ORDER BY s.dialog_at DESC, s.id ASC
-        LIMIT $limit
-        """
         rows = await self.neo4j.read_query(
-            query,
+            RECENT_USER_STATEMENTS_QUERY,
             end_user_id=end_user_id,
             statement_types=statement_types,
             limit=limit,
@@ -270,14 +201,8 @@ class GenerationGraphRepository:
     ) -> list[dict[str, Any]]:
         """摘要输入：按创建时间倒序的 Statement 正文。"""
 
-        query = (
-            "MATCH (s:Statement) "
-            "WHERE s.end_user_id = $end_user_id AND s.statement IS NOT NULL "
-            "RETURN s.statement AS statement, s.created_at AS created_at "
-            "ORDER BY created_at DESC LIMIT $limit"
-        )
         rows = await self.neo4j.read_query(
-            query, end_user_id=end_user_id, limit=limit
+            RECENT_STATEMENTS_QUERY, end_user_id=end_user_id, limit=limit
         )
         return [
             {"statement": row.get("statement", ""), "created_at": row.get("created_at")}
@@ -287,16 +212,8 @@ class GenerationGraphRepository:
     async def raw_entity_tags(self, end_user_id: str, limit: int) -> list[tuple[str, int]]:
         """摘要输入：高频 ExtractedEntity 名称（LLM 精筛前的原始标签）。"""
 
-        query = (
-            "MATCH (e:ExtractedEntity) "
-            "WHERE e.end_user_id = $id AND e.entity_type <> '生命体' "
-            "AND e.name IS NOT NULL AND NOT e.name IN $names_to_exclude "
-            "RETURN e.name AS name, count(e) AS frequency "
-            "ORDER BY frequency DESC "
-            "LIMIT $limit"
-        )
         rows = await self.neo4j.read_query(
-            query,
+            RAW_ENTITY_TAGS_QUERY,
             id=end_user_id,
             limit=limit,
             names_to_exclude=RAW_TAG_EXCLUDED_NAMES,

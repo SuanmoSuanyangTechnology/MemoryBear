@@ -1,12 +1,10 @@
 """Publish the memory-write tasks through the dispatch admission.
 
-The graph and RAG tasks are still registered and consumed by the API's workers
-(``api/app/tasks.py``); this service only publishes them. The fast-write task
-has moved to memory-jobs and gets its own ``memory_jobs_fast_tasks`` queue, so
-a burst of single-message units cannot starve graph extraction. Every admitted
-message names its own queue instead of following this service's routing table —
-the admission contract carries that field precisely for a producer outside
-memory-jobs.
+All three write units now run in memory-jobs: graph extraction on its own
+``memory_graph_tasks`` queue, and fast write / RAG index write on the shared
+``memory_jobs_fast_tasks`` queue. Every admitted message names its own queue
+instead of following this service's routing table — the admission contract
+carries that field precisely for a producer outside memory-jobs.
 
 Admission gives the API scheduler's semantics without porting it: one queue,
 one lock and one QPS window per ``(task_name, user_id)`` unit, a backlog
@@ -33,18 +31,24 @@ from task_bridge.mem_router import QueueName, TaskName, TaskPriority
 
 logger = logging.getLogger(__name__)
 
-#: Registered by ``api/app/tasks.py``; consumed on the API's write queue.
-WRITE_MESSAGE_TASK = "app.core.memory.agent.write_message"
-WRITE_MESSAGE_QUEUE = "memory_tasks"
+#: Graph write (extraction → Neo4j → projection events); runs in memory-jobs on
+#: its own queue. The wire name/queue come from the shared contract, never
+#: hardcoded, so the producer and the worker cannot drift apart on a rename.
+#: Deploy the ``memory_graph_tasks`` worker and roll memory-jobs out first: an
+#: old admission worker does not know this queue and would auto-declare it
+#: without ``x-max-priority``, conflicting with the new worker declaration.
+GRAPH_WRITE_TASK = TaskName.WRITE_GRAPH.value
+GRAPH_WRITE_QUEUE = QueueName.MEMORY_GRAPH.value
 
 #: Fast write (one Dialogue node per user message); runs in memory-jobs on its
 #: own queue. The wire name/queue come from the shared contract, never hardcoded.
 FAST_WRITE_TASK = TaskName.WRITE_FAST.value
 FAST_WRITE_QUEUE = QueueName.MEMORY_FAST.value
 
-#: RAG-space write (embedding + index upsert); its own API queue.
-RAG_WRITE_TASK = "app.tasks.process_rag_memory"
-RAG_WRITE_QUEUE = "memory_rag_tasks"
+#: RAG-space write (embedding + index upsert); runs in memory-jobs and shares
+#: the fast-write queue (both are I/O-bound single-message units).
+RAG_WRITE_TASK = TaskName.WRITE_RAG.value
+RAG_WRITE_QUEUE = QueueName.MEMORY_FAST.value
 
 #: The tenant quota key the API's scheduler reads for the write QPS.
 WRITE_QPS_LIMIT_KEY = "pre_user_memory_write_qps_limit"
@@ -62,10 +66,10 @@ class WriteTaskRule:
 #: Task name -> routing and backlog ceiling. The API's scheduler keeps its
 #: routing in ``task_routes`` and its backlog in ``SCHEDULER_MAX_QUEUE_LEN``;
 #: this table is the same pairing for the three write tasks this service
-#: publishes (fast write is now a memory-jobs task).
+#: publishes (fast write and RAG now run in memory-jobs).
 WRITE_TASK_RULES: dict[str, WriteTaskRule] = {
-    WRITE_MESSAGE_TASK: WriteTaskRule(
-        queue=WRITE_MESSAGE_QUEUE, priority=int(TaskPriority.NORMAL)
+    GRAPH_WRITE_TASK: WriteTaskRule(
+        queue=GRAPH_WRITE_QUEUE, priority=int(TaskPriority.NORMAL)
     ),
     FAST_WRITE_TASK: WriteTaskRule(
         queue=FAST_WRITE_QUEUE, priority=int(TaskPriority.INTERACTIVE)
@@ -76,7 +80,7 @@ WRITE_TASK_RULES: dict[str, WriteTaskRule] = {
 }
 
 #: Only the graph write is throttled, exactly like the API's QPS resolver table.
-_THROTTLED_TASKS = frozenset({WRITE_MESSAGE_TASK})
+_THROTTLED_TASKS = frozenset({GRAPH_WRITE_TASK})
 
 
 class WriteAdmission:
@@ -172,10 +176,10 @@ class WriteAdmission:
 __all__ = [
     "FAST_WRITE_QUEUE",
     "FAST_WRITE_TASK",
+    "GRAPH_WRITE_QUEUE",
+    "GRAPH_WRITE_TASK",
     "RAG_WRITE_QUEUE",
     "RAG_WRITE_TASK",
-    "WRITE_MESSAGE_QUEUE",
-    "WRITE_MESSAGE_TASK",
     "WRITE_QPS_LIMIT_KEY",
     "WRITE_TASK_RULES",
     "WriteAdmission",

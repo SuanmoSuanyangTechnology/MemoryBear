@@ -73,6 +73,8 @@ interface PageScrollListProps<T, Q = Record<string, unknown>> {
   onLoad?: (res: any) => void;
   onError?: () => void;
   onLoadingChange?: (loading: boolean) => void;
+  /** Notify parent whenever the accumulated list data changes. */
+  onItemsChange?: (items: T[]) => void;
 }
 
 const defaultHeightClass = 'rb:h-[calc(100vh-118px)]!';
@@ -97,6 +99,7 @@ const PageScrollList = forwardRef(<T, Q = Record<string, unknown>>({
   onLoad,
   onError,
   onLoadingChange,
+  onItemsChange,
 }: PageScrollListProps<T, Q>, ref: React.Ref<PageScrollListRef>) => {
   const scrollableTargetId = `page-scroll-list-${useId().replace(/:/g, '')}`;
   /** Expose refresh method to parent component */
@@ -125,11 +128,20 @@ const PageScrollList = forwardRef(<T, Q = Record<string, unknown>>({
   const autoFillCountRef = useRef(0);
   const [total, setTotal] = useState(0);
   const onLoadRef = useRef(onLoad);
+  const onItemsChangeRef = useRef(onItemsChange);
   const isResizing = () => Date.now() - lastResizeAtRef.current < RESIZE_GUARD_MS;
 
   useEffect(() => {
     onLoadRef.current = onLoad;
   }, [onLoad]);
+
+  useEffect(() => {
+    onItemsChangeRef.current = onItemsChange;
+  }, [onItemsChange]);
+
+  useEffect(() => {
+    onItemsChangeRef.current?.(data);
+  }, [data]);
 
   useEffect(() => {
     const el = scrollRef.current;

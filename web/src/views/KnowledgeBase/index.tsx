@@ -6,6 +6,7 @@
  */
 import { useCallback, useEffect, useMemo, useRef, useState, type FC } from 'react';
 import { App, Button, Flex } from 'antd';
+import { PlayCircleOutlined, StopOutlined } from '@ant-design/icons';
 import type { MenuProps } from 'antd';
 import { useLocation, useNavigate } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
@@ -16,6 +17,7 @@ import {
   getKnowledgeBaseDetailV1,
   getKnowledgeBaseFolderTreeV1,
   getKnowledgeBaseListV1Url,
+  patchKnowledgeBaseV1,
 } from '@/api/knowledgeBaseV1';
 import SearchInput from '@/components/SearchInput';
 import PageScrollList, { type PageScrollListRef } from '@/components/PageScrollList';
@@ -27,13 +29,16 @@ import type {
 } from '@/views/KnowledgeBase/typesV1';
 import { menuItems } from './constants';
 import CreateFolderV1Modal, { type CreateFolderV1ModalRef } from './components/CreateFolderV1Modal';
+import { isQaLibrary } from './qaTypes';
 import CreateKnowledgeBaseModal, { type CreateKnowledgeBaseModalRef } from './components/CreateKnowledgeBaseModal';
 import CopyModal, { type CopyModalRef } from './components/CopyModal';
 import DirectorySidebar from './components/DirectorySidebar';
 import KbV1Card from './components/KbV1Card';
+import { usePermission } from '@/hooks/usePermission';
 
 const KnowledgeBaseManagement: FC = () => {
   const { t } = useTranslation();
+  const { hasAction } = usePermission();
   const navigate = useNavigate();
   const location = useLocation();
   const { modal, message: messageApi } = App.useApp();
@@ -115,11 +120,14 @@ const KnowledgeBaseManagement: FC = () => {
       navigateToFolder?: string;
       folderPath?: BreadcrumbItem[];
       resetToRoot?: boolean;
+      createQa?: boolean;
     } | null;
 
     if (!state || Object.keys(state).length === 0) return;
 
-    if (state.resetToRoot) {
+    if (state.createQa && hasAction('business.knowledge:create')) {
+      kbModalRef.current?.handleOpen(null, 'qa');
+    } else if (state.resetToRoot) {
       handleSelectAll();
       setAutoExpandPath([]);
     } else if (state.navigateToFolder && state.folderPath?.length) {
@@ -140,7 +148,7 @@ const KnowledgeBaseManagement: FC = () => {
 
     // Clear the consumed state to avoid re-triggering on re-render.
     navigate(location.pathname, { replace: true, state: {} });
-  }, [location.state, location.pathname, navigate, handleSelectAll]);
+  }, [location.state, location.pathname, navigate, handleSelectAll, hasAction]);
 
   const { updateBreadcrumbs } = useBreadcrumbManager({
     breadcrumbType: 'list',
@@ -203,8 +211,8 @@ const KnowledgeBaseManagement: FC = () => {
   };
 
   const handleToDetail = (item: V1KnowledgeListItem) => {
-
-    const targetPath = item.is_shared 
+    const shared = item.is_shared || item.permission_id === 'Share';
+    const targetPath = shared
       ? `/knowledge-base/${item.id}/share`
       : `/knowledge-base/${item.id}/private`;
     navigate(targetPath, {
@@ -241,16 +249,42 @@ const KnowledgeBaseManagement: FC = () => {
   };
 
   const getMenuItems = (item: V1KnowledgeListItem): MenuProps['items'] => {
-    return (item.is_shared ? menuItems.filter(menu => menu.key === 'delete') : menuItems).map((menu) => ({
-      ...menu,
-      label: t(`knowledgeBase.${menu.key}`),
-      icon: <div className={clsx('rb:size-4 rb:bg-cover', menu.icon)} />,
-      onClick: () => {
-        if (menu.key === 'edit') handleEdit(item);
-        if (menu.key === 'copy') handleCopy(item);
-        if (menu.key === 'delete') handleDelete(item);
-      },
-    }));
+    const permissionCodeOf: Record<string, string> = {
+      edit: 'business.knowledge:save_config',
+      copy: 'business.knowledge:copy',
+      delete: 'business.knowledge:delete',
+    };
+    if (isQaLibrary(item.type) && item.is_shared) return [];
+    const items: NonNullable<MenuProps['items']> = (item.is_shared ? menuItems.filter(menu => menu.key === 'delete') : menuItems)
+      .filter((menu) => hasAction(permissionCodeOf[menu.key]))
+      .map((menu) => ({
+        ...menu,
+        label: t(`knowledgeBase.${menu.key}`),
+        icon: <div className={clsx('rb:size-4 rb:bg-cover', menu.icon)} />,
+        onClick: () => {
+          if (menu.key === 'edit') handleEdit(item);
+          if (menu.key === 'copy') handleCopy(item);
+          if (menu.key === 'delete') handleDelete(item);
+        },
+      }));
+    if (isQaLibrary(item.type) && hasAction(permissionCodeOf.edit)) {
+      const enabled = item.status === 1;
+      const deleteIndex = items.findIndex(action => action?.key === 'delete');
+      items.splice(deleteIndex < 0 ? items.length : deleteIndex, 0, {
+        key: 'toggle',
+        label: t(enabled ? 'knowledgeBase.qaLibrary.disable' : 'common.enable'),
+        icon: enabled ? <StopOutlined /> : <PlayCircleOutlined />,
+        onClick: () => {
+          patchKnowledgeBaseV1(item.id, { status: enabled ? 0 : 1 })
+            .then(() => {
+              messageApi.success(t('common.saveSuccess'));
+              refresh();
+            })
+            .catch(() => undefined);
+        },
+      });
+    }
+    return items;
   }
 
   const locationTitle = selectedFolder?.name ?? (sharedMode ? t('knowledgeBase.sharedToMeKnowledgeBases') : t('knowledgeBase.allKnowledgeBases'));
@@ -291,7 +325,7 @@ const KnowledgeBaseManagement: FC = () => {
             </div>
             <Flex align="center" gap={8}>
               <SearchInput placeholder={t('knowledgeBase.searchKnowledgeBases')} onSearch={handleSearch} className="rb:w-72!" />
-              {!sharedMode &&
+              {!sharedMode && hasAction('business.knowledge:create') &&
                 <Button type="primary" onClick={() => kbModalRef.current?.handleOpen(null, 'basic', selectedFolder?.id)}>
                   + {t('knowledgeBase.createModal.createTitle')}
                 </Button>

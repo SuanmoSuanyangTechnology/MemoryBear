@@ -1,5 +1,5 @@
 import { request } from '@/utils/request'
-import type { ApplicationModalData } from '@/views/ApplicationManagement/types'
+import type { Application, ApplicationModalData } from '@/views/ApplicationManagement/types'
 import type {
   Config,
   MultiAgentConfigUpdate,
@@ -33,27 +33,27 @@ export const getWorkflowConfig = (id: string) => {
 }
 // Application details
 export const getApplication = (id: string) => {
-  return request.get(`/apps/${id}`)
+  return request.get<Application>(`/apps/${id}`)
 }
 // Update application
-export const updateApplication = (id: string, values: ApplicationModalData) => {
-  return request.put(`/apps/${id}`, values)
+export const updateApplication = (id: string, values: ApplicationModalData & { config_version: number }) => {
+  return request.put<Application>(`/apps/${id}`, values)
 }
 // Create application
 export const addApplication = (values: ApplicationModalData) => {
   return request.post('/apps', values)
 }
 // Save agent config
-export const saveAgentConfig = (app_id: string, values: Config) => {
-  return request.put(`/apps/${app_id}/config`, values)
+export const saveAgentConfig = (app_id: string, values: Config & { config_version: number }) => {
+  return request.put<Config>(`/apps/${app_id}/config`, values)
 }
 // Save multi-agent config
-export const saveMultiAgentConfig = (app_id: string, values: MultiAgentConfigUpdate) => {
-  return request.put(`/apps/${app_id}/multi-agent`, values)
+export const saveMultiAgentConfig = (app_id: string, values: MultiAgentConfigUpdate & { config_version: number }) => {
+  return request.put<Config>(`/apps/${app_id}/multi-agent`, values)
 }
 // Save workflow config
-export const saveWorkflowConfig = (app_id: string, values: WorkflowConfig) => {
-  return request.put(`/apps/${app_id}/workflow`, values)
+export const saveWorkflowConfig = (app_id: string, values: WorkflowConfig & { config_version: number }) => {
+  return request.put<WorkflowConfig>(`/apps/${app_id}/workflow`, values)
 }
 // Model comparison test run
 export const runCompare = (app_id: string, values: Record<string, unknown>, onMessage?: (data: SSEMessage[]) => void, onAbort?: (abort: () => void) => void) => {

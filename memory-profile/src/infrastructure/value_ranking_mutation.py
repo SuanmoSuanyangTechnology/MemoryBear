@@ -5,6 +5,7 @@ from uuid import uuid4
 from sqlalchemy import UUID, DateTime, String, column, insert, table
 
 from src.common.timing import utcnow_naive
+from src.infrastructure.cypher.statement import UNMARK_PERMANENT_STATEMENT_QUERY
 from src.infrastructure.neo4j import Neo4jManager
 from src.infrastructure.postgres import PostgresManager
 
@@ -19,14 +20,6 @@ _OUTBOX = table(
     column("updated_at", DateTime),
 )
 
-_UNMARK = """
-MATCH (s:Statement {end_user_id: $end_user_id})
-WHERE elementId(s) = $element_id AND s.delete_at IS NULL
-  AND s.id IS NOT NULL AND trim(toString(s.id)) <> ''
-SET s.is_permanent = false
-RETURN toString(s.id) AS node_id
-"""
-
 
 class ValueRankingMutation:
     def __init__(self, postgres: PostgresManager, neo4j: Neo4jManager) -> None:
@@ -36,7 +29,7 @@ class ValueRankingMutation:
     async def unmark(self, element_id: str, end_user_id: str) -> bool:
         driver = await self.neo4j.driver()
         records, _, _ = await driver.execute_query(
-            _UNMARK,
+            UNMARK_PERMANENT_STATEMENT_QUERY,
             database_=self.neo4j.database,
             element_id=element_id,
             end_user_id=end_user_id,

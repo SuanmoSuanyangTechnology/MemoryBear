@@ -1,9 +1,3 @@
-/*
- * @Author: ZhaoYing 
- * @Date: 2026-02-03 17:48:59 
- * @Last Modified by: ZhaoYing
- * @Last Modified time: 2026-03-26 14:43:20
- */
 /**
  * Space Management Page
  * Displays workspace list with creation and navigation capabilities
@@ -20,9 +14,13 @@ import RbCard from '@/components/RbCard'
 import { getWorkspaces, switchWorkspace } from '@/api/workspaces'
 import BodyWrapper from '@/components/Empty/BodyWrapper'
 import Tag from '@/components/Tag'
+import { usePermission } from '@/hooks/usePermission'
+import { usePermissionStore } from '@/store/permission'
+import { resolveFirstAccessibleMenu } from '@/utils/firstMenu'
 
 const SpaceManagement: React.FC = () => {
   const { t } = useTranslation();
+  const { hasAction } = usePermission();
   const navigate = useNavigate();
   const [loading, setLoading] = useState(false);
   const [data, setData] = useState<Space[]>([]);
@@ -54,19 +52,26 @@ const SpaceManagement: React.FC = () => {
     spaceModalRef.current?.handleOpen();
   }
 
-  /** Switch to selected workspace */
-  const handleJump = (id: string) => {
-    switchWorkspace(id)
-      .then(() => {
-        localStorage.removeItem('user')
-        navigate('/')
-      })
+  /** Switch to selected workspace and enter the first accessible space-level menu */
+  const handleJump = async (id: string) => {
+    try {
+      await switchWorkspace(id);
+      localStorage.removeItem('user');
+      await usePermissionStore.getState().load(true);
+      const { hasMenu } = usePermissionStore.getState();
+      const firstAccessible = resolveFirstAccessibleMenu('space', hasMenu);
+      navigate(firstAccessible ?? '/no-permission-space');
+    } catch (error) {
+      console.error('Failed to switch workspace:', error);
+    }
   }
   return (
     <>
-      <Button type="primary" className="rb:mb-4" onClick={handleCreate}>
-        {t('space.createSpace')}
-      </Button>
+      {hasAction('tenant.space:create') && (
+        <Button type="primary" className="rb:mb-4" onClick={handleCreate}>
+          {t('space.createSpace')}
+        </Button>
+      )}
       <BodyWrapper loading={loading} empty={data.length === 0}>
         <Row
           gutter={[16, 16]}

@@ -14,10 +14,15 @@ from redbear_model.contracts import (
 )
 from redbear_model.errors import ProviderDependencyMissingError
 
+DASHSCOPE_COMPATIBLE_BASE = "https://dashscope.aliyuncs.com/compatible-mode/v1"
+DASHSCOPE_NATIVE_BASE = "https://dashscope.aliyuncs.com/api/v1"
+DASHSCOPE_API_BASES = frozenset({DASHSCOPE_COMPATIBLE_BASE, DASHSCOPE_NATIVE_BASE})
+
 
 def is_qwen3_vl_embedding(config: ResolvedModelConfig) -> bool:
     return (
         config.provider is ModelProvider.DASHSCOPE
+        and config.protocol is None
         and config.profile.type is ModelType.EMBEDDING
         and config.model_name == "qwen3-vl-embedding"
         and Modality.IMAGE in config.profile.input_modalities
@@ -48,6 +53,20 @@ def resolve_dashscope_native_base_address(base_url: str | None) -> str | None:
     if marker != -1:
         return normalized[: marker + len("/api/v1")]
     return normalized
+
+
+class DashScopeChannelClient:
+    """按次向原生 SDK 传入绑定渠道，避免不同请求共享进程级凭据。"""
+
+    def __init__(self, client: Any, config: ResolvedModelConfig) -> None:
+        self._client = client
+        self._key = config.api_key
+        self._base = resolve_dashscope_native_base_address(config.base_url)
+
+    def call(self, **kwargs: Any) -> Any:
+        kwargs["api_key"] = self._key.get_secret_value()
+        kwargs["base_address"] = self._base
+        return self._client.call(**kwargs)
 
 
 def is_dashscope_multimodal_input_limit(response: Any) -> bool:

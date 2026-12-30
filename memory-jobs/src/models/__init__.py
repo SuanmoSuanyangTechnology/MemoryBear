@@ -7,25 +7,43 @@ can move between modules without touching callers.
 
 from __future__ import annotations
 
-from src.models.end_user_model import EndUser, EndUserMerge
+from src.models.app_model import App
+from src.models.end_user_model import (
+    IDENTITY_STATUS_TEMPORARY,
+    EndUser,
+    EndUserMerge,
+)
 from src.models.memory_display_record_model import MemoryDisplayRecord
 from src.models.memory_generation_model import (
     EndUserInfo,
     MemoryConfigRow,
+    ModelBase,
     ModelConfig,
     WorkspaceDefaultModelPreset,
 )
+from src.models.memory_increment_model import MemoryIncrement
+from src.models.memory_reembed_model import MemoryReembedJob, MemoryReembedJobUser
 from src.models.outbox_model import OutboxEvent
+from src.models.perceptual_model import MemoryPerceptualModel
+from src.models.user_model import User
 from src.models.workspace_model import Workspace
 
 __all__ = [
+    "App",
+    "IDENTITY_STATUS_TEMPORARY",
     "EndUser",
     "EndUserInfo",
     "EndUserMerge",
     "MemoryConfigRow",
     "MemoryDisplayRecord",
+    "MemoryIncrement",
+    "MemoryPerceptualModel",
+    "MemoryReembedJob",
+    "MemoryReembedJobUser",
+    "ModelBase",
     "ModelConfig",
     "OutboxEvent",
+    "User",
     "Workspace",
     "WorkspaceDefaultModelPreset",
 ]

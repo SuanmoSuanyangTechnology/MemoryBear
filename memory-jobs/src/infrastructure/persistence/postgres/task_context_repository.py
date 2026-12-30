@@ -59,8 +59,8 @@ class SqlAlchemyTaskContextRepository(TaskContextRepository):
         ).scalar_one_or_none()
         if config is None:
             raise ValueError("记忆配置不存在或不属于当前工作空间")
-        # Resolve model with existing slot/preset logic but without the
-        # graph-only profile-cache eligibility guard (RAG needs this too).
+        # Resolve the model from the workspace's frozen snapshot column without
+        # the graph-only profile-cache eligibility guard (RAG needs this too).
         if config.config_id != workspace.memory_config:
             raise ValueError("任务配置已不再是当前工作空间的激活配置")
         model = SqlAlchemyModelConfigRepository(session).resolve_model(

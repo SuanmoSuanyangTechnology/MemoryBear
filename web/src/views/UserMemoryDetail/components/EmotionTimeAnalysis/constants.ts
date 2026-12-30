@@ -1,27 +1,22 @@
+/** 一级情绪编码配色（情绪时间轴/概览返回的 emotions[].type 为一级编码）。 */
 export const EMOTION_COLORS: Readonly<Record<string, string>> = {
-  anxiety: '#E98C4C',
-  relief: '#4DA6A3',
-  hope: '#4FA274',
-  joy: '#EEB342',
-  confusion: '#8978BD',
   neutral: '#98A2B1',
-  loneliness: '#6575A2',
-  frustration: '#A56C5B',
-  anger: '#E26060',
-  sadness: '#5989BD',
+  positive_acknowledgment: '#4DA6A3',
+  positive_affect: '#4FA274',
+  conflict_repair: '#E26060',
+  emotional_support: '#5989BD',
+  cognitive_guidance: '#8978BD',
+  casual_engagement: '#EEB342',
 }
 
 export const EMOTION_COLOR_CLASSES: Readonly<Record<string, string>> = {
-  anxiety: 'rb:bg-[#E98C4C]',
-  relief: 'rb:bg-[#4DA6A3]',
-  hope: 'rb:bg-[#4FA274]',
-  joy: 'rb:bg-[#EEB342]',
-  confusion: 'rb:bg-[#8978BD]',
   neutral: 'rb:bg-[#98A2B1]',
-  loneliness: 'rb:bg-[#6575A2]',
-  frustration: 'rb:bg-[#A56C5B]',
-  anger: 'rb:bg-[#E26060]',
-  sadness: 'rb:bg-[#5989BD]',
+  positive_acknowledgment: 'rb:bg-[#4DA6A3]',
+  positive_affect: 'rb:bg-[#4FA274]',
+  conflict_repair: 'rb:bg-[#E26060]',
+  emotional_support: 'rb:bg-[#5989BD]',
+  cognitive_guidance: 'rb:bg-[#8978BD]',
+  casual_engagement: 'rb:bg-[#EEB342]',
 }
 
 export const UNKNOWN_EMOTION_COLOR = '#B8BEC7'

@@ -36,6 +36,7 @@ class FeishuAPIClient:
         client_factory: Callable[..., Any] = httpx.AsyncClient,
     ):
         self.app_id = app_id
+        self.listing_complete = True
         self._app_secret = app_secret
         self.api_base_url = api_base_url
         self.timeout = timeout
@@ -100,6 +101,10 @@ class FeishuAPIClient:
                 "Feishu API request failed", str(body.get("code")), response=response
             )
         data = body.get("data") or {}
+        if not isinstance(data.get("files"), list) or (
+            data.get("has_more") and not data.get("next_page_token")
+        ):
+            self.listing_complete = False
         files = [
             FileInfo(
                 token=str(item.get("token") or ""),
@@ -110,9 +115,11 @@ class FeishuAPIClient:
                 owner_id=str(item.get("owner_id") or ""),
                 url=str(item.get("url") or ""),
             )
-            for item in data.get("files", [])
-            if isinstance(item, dict)
+            for item in data.get("files") or []
+            if isinstance(item, dict) and item.get("token") and item.get("type")
         ]
+        if len(files) != len(data.get("files") or []):
+            self.listing_complete = False
         return files, data.get("next_page_token")
 
     async def list_all_folder_files(
@@ -124,6 +131,7 @@ class FeishuAPIClient:
     ) -> list[FileInfo]:
         result = []
         page_token = None
+        seen_pages = set()
         while True:
             try:
                 files, page_token = await self.list_folder_files(folder_token, page_token)
@@ -141,6 +149,9 @@ class FeishuAPIClient:
             result.extend(files)
             if not page_token:
                 break
+            if page_token in seen_pages:
+                raise FeishuAPIError("飞书目录分页游标重复")
+            seen_pages.add(page_token)
         if recursive:
             for folder in [item for item in result if item.type == "folder"]:
                 result.extend(await self.list_all_folder_files(folder.token, recursive=True))

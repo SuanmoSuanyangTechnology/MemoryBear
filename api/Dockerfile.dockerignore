@@ -1,4 +1,4 @@
-# 仅放行 Dockerfile 实际 COPY 的路径（context = core 仓库根）；新增 COPY 时需同步放行
+# Allow only paths copied by the Dockerfile from the repository root. Update this list when adding COPY instructions.
 **
 
 !api/
@@ -18,11 +18,16 @@
 !api/migrations/**
 
 !packages/
-!packages/redbear-model/
-!packages/redbear-model/**
-!packages/error-core/
-!packages/error-core/**
+!packages/**
 
+**/.venv
+**/.venv/**
+**/tests
+**/tests/**
+**/.ruff_cache/**
+**/.pytest_cache/**
+**/build/**
+**/dist/**
 **/__pycache__/**
 **/__pycache__
 **/*.pyc

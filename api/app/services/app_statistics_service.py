@@ -2,6 +2,7 @@
 from datetime import datetime, timedelta
 from typing import Dict, Any
 import uuid
+from redbear_model.usage.statistics import app_token_metrics
 from sqlalchemy import func, and_, cast, Date
 from sqlalchemy.orm import Session
 
@@ -164,10 +165,8 @@ class AppStatisticsService:
         替换旧口径（读 messages.meta_data）后覆盖试运行/工作流等全部 app 归因调用，
         与成本/配额口径对齐（后者在外部网关，不在本服务）。
         """
-        token_sum = func.sum(
-            ModelUsageRecord.input_tokens + ModelUsageRecord.output_tokens
-        )
-        bucket = day_bucket(ModelUsageRecord.created_at, timezone_name)
+        completed_at, token_sum = app_token_metrics(ModelUsageRecord)
+        bucket = day_bucket(completed_at, timezone_name)
         daily_query = self.db.query(
             bucket.label('date'),
             token_sum.label('tokens')
@@ -177,8 +176,8 @@ class AppStatisticsService:
                 ModelUsageRecord.resource_type == "app",
                 ModelUsageRecord.resource_id == app_id,
                 ModelUsageRecord.capability == "llm",
-                ModelUsageRecord.created_at >= start_dt,
-                ModelUsageRecord.created_at < end_dt
+                completed_at >= start_dt,
+                completed_at < end_dt
             )
         ).group_by(
             bucket

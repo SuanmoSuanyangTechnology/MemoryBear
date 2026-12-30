@@ -81,11 +81,14 @@ class RedBearRerank(BaseDocumentCompressor):
         documents: Sequence[Document],
         query: str,
         callbacks: Callbacks | None = None,
+        *,
+        top_n: int | None = None,
     ) -> Sequence[Document]:
-        """异步压缩：走异步通道（签名与基类一致，基类无 ``top_n``，全量重排）。"""
+        """异步重排，保留调用方指定的结果上限。"""
 
         ranked = await acall_rerank(
-            self._pool, self._remote, query=query, documents=_document_texts(documents)
+            self._pool, self._remote, query=query, documents=_document_texts(documents),
+            top_n=top_n,
         )
         return self._compressed(documents, ranked)
 

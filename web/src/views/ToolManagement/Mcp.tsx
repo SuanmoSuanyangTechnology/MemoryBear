@@ -13,9 +13,11 @@ import { useToolList } from './hooks/useToolList';
 import { useToolStatus } from './hooks/useToolStatus';
 import { useToolDelete } from './hooks/useToolDelete';
 import ToolIcon from './components/ToolIcon'
+import { usePermission } from '@/hooks/usePermission'
 
 const Mcp = forwardRef<McpRef, { keyword?: string | undefined }>(({ keyword }, ref) => {
   const { t } = useTranslation();
+  const { hasAction } = usePermission();
   const { message } = App.useApp();
   const getStatusTag = useToolStatus();
   const { loading, data, getData } = useToolList<ToolItem>({ toolType: 'mcp', keyword });
@@ -79,23 +81,23 @@ const Mcp = forwardRef<McpRef, { keyword?: string | undefined }>(({ keyword }, r
                   </span>
                   <MoreDropdown
                     items={[
-                      {
+                      ...(hasAction('business.resources:tool:update') ? [{
                         key: 'edit',
                         icon: (
                           <div className="rb:size-4 rb:bg-cover rb:cursor-pointer rb:bg-[url('@/assets/images/common/edit_bold.svg')]" />
                         ),
                         label: t('common.edit'),
                         onClick: () => handleEdit(item),
-                      },
-                      {
+                      }] : []),
+                      ...(hasAction('business.resources:tool:test') ? [{
                         key: 'link',
                         icon: (
                           <div className="rb:size-4 rb:bg-cover rb:cursor-pointer rb:bg-[url('@/assets/images/common/link.svg')]" />
                         ),
                         label: t('tool.testLink'),
                         onClick: () => handleTestConnection(item),
-                      },
-                      {
+                      }] : []),
+                      ...(hasAction('business.resources:tool:delete') ? [{
                         key: 'delete',
                         className: 'rb:text-[#FF5D34]!',
                         icon: (
@@ -103,7 +105,7 @@ const Mcp = forwardRef<McpRef, { keyword?: string | undefined }>(({ keyword }, r
                         ),
                         label: t('common.delete'),
                         onClick: () => handleDelete(item),
-                      },
+                      }] : []),
                     ]}
                   />
                 </Flex>
@@ -118,8 +120,8 @@ const Mcp = forwardRef<McpRef, { keyword?: string | undefined }>(({ keyword }, r
       <McpDetailModal
         ref={detailModalRef}
         refresh={getData}
-        onEdit={handleEdit}
-        onDelete={handleDelete}
+        onEdit={hasAction('business.resources:tool:update') ? handleEdit : undefined}
+        onDelete={hasAction('business.resources:tool:delete') ? handleDelete : undefined}
         getStatusTag={getStatusTag}
       />
     </>

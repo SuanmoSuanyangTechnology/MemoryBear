@@ -4,6 +4,12 @@
  * @Last Modified by: ZhaoYing
  * @Last Modified time: 2026-04-21 15:44:13
  */
+export const MAX_ITEMS = 50
+export const MAX_SHARES = 120
+export const MAX_QUANTITY = 120
+export const MAX_DURATION = 120
+export const CART_LIMITS = { items: MAX_ITEMS, packs: MAX_SHARES }
+
 export const billingUnits = [
   {
     key: 'workspace_quota',
@@ -37,7 +43,7 @@ export const billingUnits = [
   },
   {
     key: 'end_user_memory_limit',
-    unit: 'pcs', placeholder: 'numberPlaceholder',
+    unit: 'memoryEntries', placeholder: 'numberPlaceholder',
     icon: 'user_memory_limit',
   },
   {

@@ -115,6 +115,7 @@ class WorkflowConfigCreate(BaseModel):
 
 class WorkflowConfigUpdate(BaseModel):
     """更新工作流配置"""
+    config_version: int = Field(..., strict=True, ge=1, le=2**63-1, description="编辑时获取的应用版本号")
     nodes: list[NodeDefinition] | None = None
     edges: list[EdgeDefinition] | None = None
     variables: list[VariableDefinition] | None = None
@@ -127,6 +128,7 @@ class WorkflowConfigUpdate(BaseModel):
 
 class WorkflowConfig(BaseModel):
     """工作流配置输出"""
+    config_version: int
     model_config = ConfigDict(from_attributes=True)
 
     id: uuid.UUID

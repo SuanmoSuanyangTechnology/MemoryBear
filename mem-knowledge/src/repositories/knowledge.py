@@ -274,6 +274,7 @@ async def get_document_counts_by_knowledge_ids_async(
         .where(
             Document.kb_id.in_(unique_knowledge_ids),
             Document.status == 1,
+            Document.chunks_delete_requested_at.is_(None),
         )
         .group_by(Document.kb_id)
     )

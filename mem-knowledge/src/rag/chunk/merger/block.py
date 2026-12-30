@@ -1,3 +1,4 @@
+import logging
 import uuid
 from copy import deepcopy
 from dataclasses import dataclass
@@ -1305,6 +1306,8 @@ class BlockMerger(ChunkMerger):
         row,
         section: str,
         token_num: int,
+        *,
+        header_html: str = "",
     ) -> list[str]:
         cells = row.find_all(["th", "td"], recursive=False)
         if not cells:
@@ -1313,20 +1316,51 @@ class BlockMerger(ChunkMerger):
         chunks: list[str] = []
         for cell in cells:
             cell_name = str(cell.name or "td").lower()
-            cell_text = cell.get_text(" ", strip=True)
+            images = cell.find_all("img", src=True)
 
-            def wrap_cell(piece: str, cell_name: str = cell_name) -> str:
-                row_fragment = f"<tr><{cell_name}>{escape(piece)}</{cell_name}></tr>"
+            def wrap_cell(
+                piece: str,
+                cell_name: str = cell_name,
+                *,
+                is_html: bool = False,
+                keep_header: bool = True,
+            ) -> str:
+                if not is_html:
+                    piece = escape(piece)
+                row_fragment = f"<tr><{cell_name}>{piece}</{cell_name}></tr>"
+                if header_html and keep_header:
+                    return self._build_table_html(header_html, [row_fragment])
                 return self._build_section_table_html(section, row_fragment)
 
-            chunks.extend(
-                self._hard_split_wrapped(
-                    cell_text,
-                    token_num,
-                    wrap_cell,
-                    strict=True,
+            if images:
+                cell_html = wrap_cell(cell.decode_contents(), is_html=True)
+                if num_tokens_from_string(cell_html) <= token_num:
+                    chunks.append(cell_html)
+                    continue
+
+            cell_text = cell.get_text(" ", strip=True)
+            if cell_text or not images:
+                chunks.extend(
+                    self._hard_split_wrapped(cell_text, token_num, wrap_cell, strict=True)
                 )
-            )
+            # 长单元格的文字分段后，图片标签仍需完整保留。
+            for image in images:
+                img_markup = str(image)
+                img_html = wrap_cell(img_markup, is_html=True)
+                img_tokens = num_tokens_from_string(img_html)
+                if img_tokens > token_num and header_html:
+                    img_html = wrap_cell(img_markup, is_html=True, keep_header=False)
+                    img_tokens = num_tokens_from_string(img_html)
+                if img_tokens <= token_num:
+                    chunks.append(img_html)
+                else:
+                    logging.getLogger(__name__).warning(
+                        "表格图片超出分块上限 image_tokens=%s token_limit=%s", img_tokens, token_num
+                    )
+        if header_html and not any(header_html in chunk for chunk in chunks):
+            chunks.insert(0, f"<table>{header_html}</table>")
+        if not chunks:
+            chunks.append(self._build_section_table_html(section, "<tr><td></td></tr>"))
         return chunks
 
     @staticmethod
@@ -1369,30 +1403,8 @@ class BlockMerger(ChunkMerger):
         strict: bool = False,
     ) -> list[str]:
         row = BeautifulSoup(row_html, "html.parser").find("tr")
-        if strict and row is not None:
-            cells = row.find_all(["th", "td"], recursive=False)
-            if cells:
-                chunks: list[str] = []
-                for cell in cells:
-                    cell_name = str(cell.name or "td").lower()
-                    cell_text = cell.get_text(" ", strip=True)
-
-                    def wrap_cell(
-                        piece: str,
-                        cell_name: str = cell_name,
-                    ) -> str:
-                        row_fragment = f"<tr><{cell_name}>{escape(piece)}</{cell_name}></tr>"
-                        return self._build_table_html(header_html, [row_fragment])
-
-                    chunks.extend(
-                        self._hard_split_wrapped(
-                            cell_text,
-                            token_num,
-                            wrap_cell,
-                            strict=True,
-                        )
-                    )
-                return chunks
+        if strict and row is not None and row.find(["th", "td"], recursive=False):
+            return self._split_strict_table_row(row, "tbody", token_num, header_html=header_html)
 
         row_text = row.get_text(" | ", strip=True) if row is not None else row_html
 

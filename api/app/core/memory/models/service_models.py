@@ -94,6 +94,10 @@ class MemorySearchResult(BaseModel):
     execution_trace: RetrievalExecutionTrace | None = Field(default=None, exclude=True)
     # QUICK 在全局截断前执行的同源去重摘要，仅供日志使用，不对外输出。
     dedup_summary: dict = Field(default_factory=dict, exclude=True)
+    # 本次读取自己生成的 LLM 总结（仅调用成功且解析出非空文本时存在）。
+    # 仅供读取展示卡片选择正文使用，不对外输出；__add__ 会新建结果对象，
+    # 因此由流水线在合并之后赋值，不从 L0 或子查询继承。
+    generated_summary: str | None = Field(default=None, exclude=True)
 
     @property
     def content(self) -> str:

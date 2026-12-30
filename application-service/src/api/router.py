@@ -19,7 +19,7 @@ from .routes.health import router as health_router
 from .routes.home_page import router as home_page_router
 from .routes.human_intervention import router as human_intervention_router
 from .routes.human_intervention import v1_router as human_intervention_v1_router
-from .routes.mcp_market_configs import router as mcp_market_configs_router
+# from .routes.mcp_market_configs import router as mcp_market_configs_router
 from .routes.mcp_markets import router as mcp_markets_router
 from .routes.messages import router as messages_router
 from .routes.messages import v1_router as messages_v1_router
@@ -56,7 +56,8 @@ internal_v1_router.include_router(end_users_router)
 internal_v1_router.include_router(home_page_router)
 internal_v1_router.include_router(human_intervention_router)
 internal_v1_router.include_router(human_intervention_v1_router)
-internal_v1_router.include_router(mcp_market_configs_router)
+# 停用 MCP 市场配置和服务查询，保留市场目录。
+# internal_v1_router.include_router(mcp_market_configs_router)
 internal_v1_router.include_router(mcp_markets_router)
 internal_v1_router.include_router(messages_router)
 internal_v1_router.include_router(messages_v1_router)

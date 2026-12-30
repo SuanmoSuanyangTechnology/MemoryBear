@@ -27,6 +27,7 @@ from src.i18n import get_request_language
 from src.middleware.auth import SOURCE_INTERNAL, MemoryPrincipal
 from src.middleware.identity import require_memory_context
 from src.modules.workspace.handler import WorkspaceHandler
+from src.permission_runtime import require_tenant_action, require_tenant_tab
 from src.schemas.workspace import (
     WorkspaceRetentionPolicyResponse,
     WorkspaceRetentionPolicyResult,
@@ -118,7 +119,7 @@ async def get_workspace_reembed_job(
     return await _handler(request).job_detail(context, request, job_id=job_id)
 
 
-# ── Re-embed job creation (workspace service → API worker) ───────────────────
+# ── Re-embed job creation (workspace service → memory-jobs) ──────────────────
 
 
 @router.post(
@@ -148,8 +149,8 @@ async def create_workspace_reembed_job(
       success with ``created=False``, never an error;
     * one active job per workspace, and the target config must already be the
       workspace's current embedding model (otherwise 409);
-    * commit the durable job row here and publish ``app.tasks.run_reembed_job``
-      to the API worker;
+    * commit the durable job row here and publish ``memory_jobs.reembed.run_job``
+      to ``memory-jobs``;
     * invalidate ``memory_config:{config_id}`` for every config under the
       workspace so the new models take effect immediately.
 
@@ -247,7 +248,15 @@ RetentionContext = Annotated[MemoryPrincipal, Depends(_require_user_context)]
 
 
 @router.get(
-    "/temporary-memory-retention", response_model=ApiResponse[WorkspaceRetentionPolicyResponse]
+    "/temporary-memory-retention",
+    response_model=ApiResponse[WorkspaceRetentionPolicyResponse],
+    dependencies=[
+        Depends(
+            require_tenant_tab(
+                "tenant.space_config", "memory", resource_guard="current_workspace"
+            )
+        )
+    ],
 )
 async def get_workspace_retention_policy(
     request: Request, context: RetentionContext
@@ -258,7 +267,18 @@ async def get_workspace_retention_policy(
 
 
 @router.put(
-    "/temporary-memory-retention", response_model=ApiResponse[WorkspaceRetentionPolicyResult]
+    "/temporary-memory-retention",
+    response_model=ApiResponse[WorkspaceRetentionPolicyResult],
+    dependencies=[
+        Depends(
+            require_tenant_action(
+                "tenant.space_config",
+                "save_config",
+                tab_code="memory",
+                resource_guard="current_workspace",
+            )
+        )
+    ],
 )
 async def update_workspace_retention_policy(
     request: Request, context: RetentionContext, policy: WorkspaceRetentionPolicyUpdate

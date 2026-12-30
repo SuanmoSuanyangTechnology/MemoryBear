@@ -30,13 +30,14 @@ from .fields import Scope, fields_for, validate_registry
 
 SOURCE_TYPE_CHECK = (
     "type IS NOT NULL AND ((type = 'Folder' AND source IS NULL) OR "
-    "(source IS NOT NULL AND ((type = 'General' AND source = 'space') OR "
+    "(source IS NOT NULL AND ((type IN ('General', 'QA') AND source = 'space') OR "
     "(type = 'Web' AND source = 'website') OR "
     "(type = 'Third-party' AND source = 'third_party'))))"
 )
 INDEX_STRATEGY_CHECK = (
     "type IS NOT NULL AND ((type = 'Folder' AND index_strategy IS NULL) OR "
-    "(type <> 'Folder' AND index_strategy IS NOT NULL "
+    "(type = 'QA' AND index_strategy IS NOT NULL AND index_strategy = 'qa') OR "
+    "(type NOT IN ('Folder','QA') AND index_strategy IS NOT NULL "
     "AND index_strategy IN ('rag', 'wiki', 'rag_wiki')))"
 )
 

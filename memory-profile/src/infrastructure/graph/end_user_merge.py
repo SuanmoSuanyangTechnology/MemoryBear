@@ -23,6 +23,19 @@ from dataclasses import dataclass
 from typing import Any
 
 from src.common.timing import utcnow_naive
+from src.infrastructure.cypher.end_user_merge import (
+    END_USER_MERGE_DELETE_SOURCE_PREFERENCE,
+    END_USER_MERGE_DELETE_SOURCE_USER,
+    END_USER_MERGE_PREFERENCE_SNAPSHOT,
+    END_USER_MERGE_REASSIGN_NODES_WITH_IDENTITIES,
+    END_USER_MERGE_REASSIGN_PREFERENCE,
+    END_USER_MERGE_REASSIGN_RELATIONSHIPS,
+    END_USER_MERGE_REDIRECT_INCOMING,
+    END_USER_MERGE_REDIRECT_OUTGOING,
+    END_USER_MERGE_SOURCE_SNAPSHOT,
+    END_USER_MERGE_TARGET_USER_SNAPSHOT,
+    END_USER_MERGE_UPDATE_TARGET_USER,
+)
 from src.infrastructure.graph.client import Neo4jGraphWriter
 from src.repositories.outbox import (
     OutboxEnqueueError,
@@ -36,122 +49,6 @@ from src.storage.enums import MemoryNodeType
 from src.storage.provider.neo4j.client import _to_native
 
 logger = logging.getLogger(__name__)
-
-END_USER_MERGE_SOURCE_SNAPSHOT = """
-MATCH (n {end_user_id: $source_id})
-WHERE NOT n:Preference
-RETURN elementId(n) AS element_id,
-       toString(n.id) AS node_id,
-       [label IN $supported_labels WHERE label IN labels(n)] AS memory_labels,
-       properties(n) AS properties
-ORDER BY element_id
-"""
-
-END_USER_MERGE_PREFERENCE_SNAPSHOT = """
-MATCH (n:Preference {end_user_id: $end_user_id})
-RETURN elementId(n) AS element_id,
-       properties(n) AS properties
-ORDER BY n.domain, n.subject, n.situation_key, element_id
-"""
-
-END_USER_MERGE_REASSIGN_PREFERENCE = """
-MATCH (n:Preference)
-WHERE elementId(n) = $element_id
-  AND n.end_user_id = $source_id
-SET n.end_user_id = $target_id,
-    n.updated_at = $updated_at
-RETURN elementId(n) AS element_id
-"""
-
-END_USER_MERGE_DELETE_SOURCE_PREFERENCE = """
-MATCH (n:Preference)
-WHERE elementId(n) = $element_id
-  AND n.end_user_id = $source_id
-DETACH DELETE n
-RETURN $element_id AS element_id
-"""
-
-END_USER_MERGE_TARGET_USER_SNAPSHOT = """
-MATCH (n:ExtractedEntity {end_user_id: $target_id})
-WHERE n.name = '用户'
-RETURN elementId(n) AS element_id,
-       toString(n.id) AS node_id,
-       [label IN $supported_labels WHERE label IN labels(n)] AS memory_labels,
-       properties(n) AS properties
-ORDER BY element_id
-"""
-
-END_USER_MERGE_UPDATE_TARGET_USER = """
-MATCH (n:ExtractedEntity)
-WHERE elementId(n) = $element_id
-  AND n.end_user_id = $target_id
-SET n += $merged_properties
-RETURN elementId(n) AS element_id,
-       toString(n.id) AS node_id,
-       'ExtractedEntity' AS label
-"""
-
-END_USER_MERGE_REDIRECT_INCOMING = """
-MATCH (src:ExtractedEntity)
-WHERE elementId(src) = $source_element_id
-MATCH (tgt:ExtractedEntity)
-WHERE elementId(tgt) = $target_element_id
-WITH src, tgt
-MATCH (src)<-[r_in]-(other)
-WHERE other <> tgt
-WITH other, tgt, r_in
-CALL apoc.create.relationship(other, type(r_in), properties(r_in), tgt)
-YIELD rel AS r_new
-SET r_new.end_user_id = $target_id
-DELETE r_in
-RETURN count(r_new) AS redirected
-"""
-
-END_USER_MERGE_REDIRECT_OUTGOING = """
-MATCH (src:ExtractedEntity)
-WHERE elementId(src) = $source_element_id
-MATCH (tgt:ExtractedEntity)
-WHERE elementId(tgt) = $target_element_id
-WITH src, tgt
-MATCH (src)-[r_out]->(other)
-WHERE other <> tgt
-WITH other, tgt, r_out
-CALL apoc.create.relationship(tgt, type(r_out), properties(r_out), other)
-YIELD rel AS r_new
-SET r_new.end_user_id = $target_id
-DELETE r_out
-RETURN count(r_new) AS redirected
-"""
-
-END_USER_MERGE_DELETE_SOURCE_USER = """
-MATCH (n:ExtractedEntity)
-WHERE elementId(n) = $element_id
-  AND n.end_user_id = $source_id
-WITH n, elementId(n) AS element_id, toString(n.id) AS node_id
-DETACH DELETE n
-RETURN element_id, node_id, 'ExtractedEntity' AS label
-"""
-
-END_USER_MERGE_REASSIGN_NODES_WITH_IDENTITIES = """
-MATCH (n {end_user_id: $source_id})
-WITH n,
-     elementId(n) AS element_id,
-     toString(n.id) AS node_id,
-     head([
-         label IN $supported_labels
-         WHERE label IN labels(n)
-     ]) AS label
-SET n.end_user_id = $target_id
-RETURN element_id, node_id, label
-ORDER BY element_id
-"""
-
-END_USER_MERGE_REASSIGN_RELATIONSHIPS = """
-MATCH ()-[r]->()
-WHERE r.end_user_id = $source_id
-SET r.end_user_id = $target_id
-RETURN count(r) AS updated_edges
-"""
 
 
 @dataclass(frozen=True, slots=True)

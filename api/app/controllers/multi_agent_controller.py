@@ -48,6 +48,7 @@ def get_multi_agent_configs(
     if not config:
         # 返回默认模板
         default_template = {
+            "config_version": app.config_version,
             "app_id": str(app_id),
             "default_model_config_id": None,
             "model_parameters": None,
@@ -71,7 +72,7 @@ def get_multi_agent_configs(
             msg="该应用暂无配置，返回默认模板"
         )
 
-    # config 已经是字典格式，直接返回
+    config["config_version"] = app.config_version
     return success(data=config)
 
 @router.put(

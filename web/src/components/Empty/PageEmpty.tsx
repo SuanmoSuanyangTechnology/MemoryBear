@@ -22,7 +22,11 @@ import Empty from './index'
 /**
  * @param size - Icon size in pixels - single number or [width, height] array (default: [240, 210])
  */
-const PageEmpty: FC<{ size?: number | number[]; className?: string; }> = ({ size = [240, 210], className = '' }) => {
+const PageEmpty: FC<{ size?: number | number[]; className?: string; fullHeight?: boolean; }> = ({
+  size = [240, 210],
+  className = '',
+  fullHeight = true,
+}) => {
   const { t } = useTranslation()
   return (
     <Empty
@@ -30,7 +34,7 @@ const PageEmpty: FC<{ size?: number | number[]; className?: string; }> = ({ size
       title={t('empty.pageEmpty')}
       subTitle={t('empty.pageEmptyDesc')}
       size={size}
-      className={`rb:h-full! ${className}`}
+      className={`${fullHeight ? 'rb:h-full!' : ''} ${className}`}
     />
   )
 }

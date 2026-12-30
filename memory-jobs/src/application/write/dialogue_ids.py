@@ -10,8 +10,7 @@ load-bearing:
 
 from __future__ import annotations
 
-#: Must not change: the two write paths MERGE on this prefix.
-DIALOGUE_ID_PREFIX = "Dialog_"
+from src.domain.shared.dialogue_id import DIALOGUE_ID_PREFIX
 
 
 def build_dialogue_id(

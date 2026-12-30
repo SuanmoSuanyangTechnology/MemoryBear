@@ -19,8 +19,11 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.exceptions import RequestValidationError
 from sqlalchemy.orm import Session
 
+from mem_permission.enforcement import exempt, require_either_tenant_tab, require_tenant_action, require_tenant_read, require_tenant_tab
+
 from ...errors import BizCode, BusinessException
 from ...models.tool_model import AuthType, ToolStatus, ToolType
+from ...permission_runtime import PermissionDb, get_permission_user, workspace_member_guard
 from ...runtime import ProcessRuntime
 from ...schemas.tool_schema import (
     CustomToolTestRequest,
@@ -42,8 +45,35 @@ DbSession = Annotated[Session, Depends(get_sync_db)]
 Caller = Annotated[Principal, Depends(get_principal)]
 RuntimeDep = Annotated[ProcessRuntime, Depends(get_runtime)]
 
+_TOOL_TAB = ("business.resources", "tool")
+_resource_tool_read = require_tenant_tab(*_TOOL_TAB, resource_guard="resource_center_read")
+_tool_tab_read = require_either_tenant_tab(
+    _TOOL_TAB, ("business.application", "orchestration"), resource_guard="none"
+)
 
-@router.get("/statistics", summary="获取工具统计信息", response_model=ApiResponse)
+
+async def _tool_read(
+    request: Request,
+    db: PermissionDb,
+    user: Annotated[object, Depends(get_permission_user)],
+    matched: Annotated[tuple[str, str], Depends(_tool_tab_read)],
+):
+    # 只有资源中心页签允许在空间外读取；编排和 Key 调用保留空间校验。
+    if matched != _TOOL_TAB or getattr(request.state, "is_api_key", False):
+        try:
+            if not await workspace_member_guard(request, user, db):
+                raise HTTPException(status_code=403, detail="无权访问该资源")
+        finally:
+            await db.rollback()
+    return matched
+
+
+@router.get(
+    "/statistics",
+    summary="获取工具统计信息",
+    response_model=ApiResponse,
+    dependencies=[Depends(_resource_tool_read)],
+)
 def get_tool_statistics(db: DbSession, principal: Caller):
     """Get tool statistics"""
     try:
@@ -53,7 +83,12 @@ def get_tool_statistics(db: DbSession, principal: Caller):
         raise BusinessException(str(e), BizCode.INTERNAL_ERROR) from e
 
 
-@router.get("", summary="获取工具列表", response_model=ApiResponse)
+@router.get(
+    "",
+    summary="获取工具列表",
+    response_model=ApiResponse,
+    dependencies=[Depends(_tool_read)],
+)
 def list_tools(
         db: DbSession,
         principal: Caller,
@@ -101,7 +136,12 @@ def list_tools(
         raise BusinessException(str(e), BizCode.INTERNAL_ERROR) from e
 
 
-@router.post("/methods/batch", summary="批量获取工具方法", response_model=ApiResponse)
+@router.post(
+    "/methods/batch",
+    summary="批量获取工具方法",
+    response_model=ApiResponse,
+    dependencies=[Depends(_tool_read)],
+)
 def get_tool_methods_batch(request: ToolMethodsBatchRequest, db: DbSession, principal: Caller):
     """Batch method lookup for the app tool selector."""
     try:
@@ -118,7 +158,12 @@ def get_tool_methods_batch(request: ToolMethodsBatchRequest, db: DbSession, prin
         raise BusinessException(str(e), BizCode.INTERNAL_ERROR) from e
 
 
-@router.get("/{tool_id}/methods", summary="获取工具的所有方法", response_model=ApiResponse)
+@router.get(
+    "/{tool_id}/methods",
+    summary="获取工具的所有方法",
+    response_model=ApiResponse,
+    dependencies=[Depends(_tool_read)],
+)
 def get_tool_methods(tool_id: str, db: DbSession, principal: Caller):
     """Get all methods of a tool"""
     # A malformed path id is a caller error and answers like an absent tool. Only
@@ -140,9 +185,17 @@ def get_tool_methods(tool_id: str, db: DbSession, principal: Caller):
         raise BusinessException(str(e), BizCode.INTERNAL_ERROR) from e
 
 
-@router.get("/{tool_id}", summary="获取工具详情", response_model=ApiResponse)
+@router.get(
+    "/{tool_id}",
+    summary="获取工具详情",
+    response_model=ApiResponse,
+)
 def get_tool(
         tool_id: str,
+        matched: Annotated[tuple, Depends(require_tenant_read(
+            (*_TOOL_TAB, None), ("business.application", None, None),
+            resource_guard="resource_center_read",
+        ))],
         db: DbSession,
         principal: Caller,
         runtime: RuntimeDep,
@@ -156,6 +209,8 @@ def get_tool(
         tool = None
     if not tool:
         raise BusinessException("工具不存在", BizCode.TOOL_NOT_FOUND)
+    if matched[:2] != _TOOL_TAB:
+        return success(data={"tool_type": tool.tool_type}, msg="获取工具详情成功")
     tool = asyncio.run(service.enrich_tool_detail(
         tool,
         principal.tenant_id,
@@ -165,7 +220,18 @@ def get_tool(
     return success(data=tool, msg="获取工具详情成功")
 
 
-@router.post("", summary="创建工具", response_model=ApiResponse)
+@router.post(
+    "",
+    summary="创建工具",
+    response_model=ApiResponse,
+    dependencies=[
+        Depends(
+            require_tenant_action(
+                "business.resources", "create", "tool", resource_guard="workspace_member"
+            )
+        )
+    ],
+)
 def create_tool(
     request: ToolCreateRequest,
     http_request: Request,
@@ -223,7 +289,18 @@ def create_tool(
         raise BusinessException(str(e), BizCode.INTERNAL_ERROR) from e
 
 
-@router.put("/{tool_id}", summary="更新工具", response_model=ApiResponse)
+@router.put(
+    "/{tool_id}",
+    summary="更新工具",
+    response_model=ApiResponse,
+    dependencies=[
+        Depends(
+            require_tenant_action(
+                "business.resources", "update", "tool", resource_guard="workspace_member"
+            )
+        )
+    ],
+)
 def update_tool(tool_id: str, request: ToolUpdateRequest, db: DbSession, principal: Caller):
     """Update a tool"""
     is_enabled = request.is_enabled
@@ -253,7 +330,18 @@ def update_tool(tool_id: str, request: ToolUpdateRequest, db: DbSession, princip
         raise BusinessException(str(e), BizCode.INTERNAL_ERROR) from e
 
 
-@router.delete("/{tool_id}", summary="删除工具", response_model=ApiResponse)
+@router.delete(
+    "/{tool_id}",
+    summary="删除工具",
+    response_model=ApiResponse,
+    dependencies=[
+        Depends(
+            require_tenant_action(
+                "business.resources", "delete", "tool", resource_guard="workspace_member"
+            )
+        )
+    ],
+)
 def delete_tool(tool_id: str, db: DbSession, principal: Caller):
     """Delete a tool (soft delete, is_active=False)"""
     try:
@@ -269,7 +357,18 @@ def delete_tool(tool_id: str, db: DbSession, principal: Caller):
         raise BusinessException(str(e), BizCode.INTERNAL_ERROR) from e
 
 
-@router.patch("/{tool_id}/active", summary="设置工具可用状态", response_model=ApiResponse)
+@router.patch(
+    "/{tool_id}/active",
+    summary="设置工具可用状态",
+    response_model=ApiResponse,
+    dependencies=[
+        Depends(
+            require_tenant_action(
+                "business.resources", "update", "tool", resource_guard="workspace_member"
+            )
+        )
+    ],
+)
 def set_tool_active(tool_id: str, request: ToolActiveUpdate, db: DbSession, principal: Caller):
     """Set the tool availability state (enable / disable)
 
@@ -292,7 +391,20 @@ def set_tool_active(tool_id: str, request: ToolActiveUpdate, db: DbSession, prin
         raise BusinessException(str(e), BizCode.INTERNAL_ERROR) from e
 
 
-@router.post("/parse_schema", summary="解析OpenAPI schema", response_model=ApiResponse)
+@router.post(
+    "/parse_schema",
+    summary="解析OpenAPI schema",
+    response_model=ApiResponse,
+    dependencies=[
+        Depends(
+            require_tenant_read(
+                ("business.resources", "tool", "create"),
+                ("business.resources", "tool", "update"),
+                resource_guard="workspace_member",
+            )
+        )
+    ],
+)
 def parse_openapi_schema(request: ParseSchemaRequest, db: DbSession, principal: Caller):
     """Parse an OpenAPI schema"""
     try:
@@ -306,7 +418,12 @@ def parse_openapi_schema(request: ParseSchemaRequest, db: DbSession, principal: 
         raise BusinessException(str(e), BizCode.INTERNAL_ERROR) from e
 
 
-@router.post("/execution/execute", summary="执行工具", response_model=ApiResponse)
+@router.post(
+    "/execution/execute",
+    summary="执行工具",
+    response_model=ApiResponse,
+    dependencies=[Depends(require_tenant_tab(*_TOOL_TAB, resource_guard="workspace_member"))],
+)
 def execute_tool(request: ToolExecuteRequest, db: DbSession, principal: Caller):
     """Execute a tool"""
     try:
@@ -351,7 +468,18 @@ def execute_tool(request: ToolExecuteRequest, db: DbSession, principal: Caller):
         raise BusinessException(str(e), BizCode.INTERNAL_ERROR) from e
 
 
-@router.post("/{tool_id}/sync_mcp_tools", summary="同步MCP工具列表", response_model=ApiResponse)
+@router.post(
+    "/{tool_id}/sync_mcp_tools",
+    summary="同步MCP工具列表",
+    response_model=ApiResponse,
+    dependencies=[
+        Depends(
+            require_tenant_action(
+                "business.resources", "update", "tool", resource_guard="workspace_member"
+            )
+        )
+    ],
+)
 def sync_mcp_tools(tool_id: str, db: DbSession, principal: Caller):
     """Sync the MCP tool list"""
     try:
@@ -372,7 +500,12 @@ def sync_mcp_tools(tool_id: str, db: DbSession, principal: Caller):
         raise BusinessException(str(e), BizCode.INTERNAL_ERROR) from e
 
 
-@router.post("/{tool_id}/test", summary="测试工具连接", response_model=ApiResponse)
+@router.post(
+    "/{tool_id}/test",
+    summary="测试工具连接",
+    response_model=ApiResponse,
+    dependencies=[Depends(require_tenant_tab(*_TOOL_TAB, resource_guard="workspace_member"))],
+)
 def test_tool_connection(
         tool_id: str,
         db: DbSession,
@@ -403,6 +536,7 @@ def test_tool_connection(
 
 
 @router.get("/enums/tool_types", summary="获取工具类型枚举", response_model=ApiResponse)
+@exempt("枚举字典：不读业务数据，创建表单与筛选器都要用，不属菜单权限")
 def get_tool_types():
     """Get the tool-type enum"""
     return success(
@@ -417,12 +551,14 @@ def get_tool_types():
 
 
 @router.get("/enums/status", summary="获取工具状态枚举", response_model=ApiResponse)
+@exempt("枚举字典：不读业务数据，不属菜单权限")
 def get_tool_status():
     """Get the tool-status enum"""
     return success(data=ToolStatus.get_all_statuses_with_labels(), msg="获取工具状态成功")
 
 
 @router.get("/auth/types", summary="获取认证类型枚举", response_model=ApiResponse)
+@exempt("枚举字典：不读业务数据，不属菜单权限")
 def get_auth_types():
     """Get the auth-type enum"""
     return success(data=AuthType.get_all_types_with_labels(), msg="获取认证类型成功")

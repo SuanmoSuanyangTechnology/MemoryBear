@@ -5,6 +5,7 @@ from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request, s
 from sqlalchemy.orm import Session
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.config import settings
 from app.core.logging_config import get_api_logger
 from app.core.response_utils import success
 from app.db import get_async_db, get_db
@@ -24,6 +25,7 @@ from app.i18n.serializers import (
     WorkspaceMemberSerializer,
     WorkspaceInviteSerializer
 )
+from app.integrations.model.defaults import fetch_workspace_model_options
 from app.integrations.profile.proxy import memory_profile_proxy
 from app.models.tenant_model import Tenants
 from app.models.user_model import User
@@ -499,8 +501,12 @@ def get_workspace_model_options(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
     current_tenant: Tenants = Depends(get_current_tenant),
-):
+) -> dict:
     api_logger.info(f"用户 {current_user.username} 请求获取工作空间模型候选列表")
+    if settings.MODEL_DEPLOYMENT_MODE == "community":
+        return success(data=fetch_workspace_model_options(
+            tenant_id=current_tenant.id, actor_id=current_user.id, actor_name=current_user.username
+        ))
     data = workspace_service.get_workspace_model_options(db, current_tenant.id)
     return success(data=WorkspaceModelOptionsResponse.model_validate(data))
 

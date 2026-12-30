@@ -1,3 +1,5 @@
+import QaWorkspace from '../components/QA/QaWorkspace';
+import { isQaLibrary } from '../qaTypes';
 import { type FC } from 'react';
 import { Flex, Spin } from 'antd';
 import { useTranslation } from 'react-i18next';
@@ -13,10 +15,12 @@ import FolderTree from '../components/Private/PrivateFiles/FolderTree';
 import PrivateKnowledgeBaseWorkspace from '../components/Private/PrivateKnowledgeBaseWorkspace';
 import PrivateFileWorkspace from '../components/Private/PrivateFiles/PrivateFileWorkspace';
 import { usePrivateKnowledgeBasePage } from '../components/Private/hooks/usePrivateKnowledgeBasePage';
+import { usePermission } from '@/hooks/usePermission';
 import './Private.css';
 
 const Private: FC = () => {
   const { t } = useTranslation();
+  const { hasAction } = usePermission();
   const {
     autoExpandPath,
     fileWorkspaceRef,
@@ -60,7 +64,11 @@ const Private: FC = () => {
       />
     );
   }
-  console.log('knowledgeBase', knowledgeBase)
+
+  if (isQaLibrary(knowledgeBase.type)) {
+    return <QaWorkspace key={knowledgeBase.id} initial={knowledgeBase} />;
+  }
+
   return (
     <>
       <PrivateKnowledgeBaseWorkspace
@@ -94,7 +102,7 @@ const Private: FC = () => {
             onSelect={handleFolderSelect}
             knowledgeBaseId={knowledgeBaseId}
             refreshKey={folderTreeRefreshKey}
-            onCreateFolder={(targetParentId, parentName, parentPath) => fileWorkspaceRef.current?.openCreateFolder(targetParentId, parentName, parentPath)}
+            onCreateFolder={hasAction('business.knowledge:create') ? (targetParentId, parentName, parentPath) => fileWorkspaceRef.current?.openCreateFolder(targetParentId, parentName, parentPath) : undefined}
             onFolderPathChange={handleFolderPathChange}
             selectedKeys={selectedKeys}
             autoExpandPath={autoExpandPath}
@@ -120,7 +128,7 @@ const Private: FC = () => {
             setQuery={setQuery}
             directoryCollapsed={directoryCollapsed}
             onToggleDirectory={onToggleDirectory}
-            onRefreshKnowledgeBase={fetchKnowledgeBaseDetail}
+            onRefreshKnowledgeBase={(silent) => fetchKnowledgeBaseDetail(undefined, silent)}
             onRefreshDirectory={refreshDirectoryTree}
             onOpenWikiPage={openWikiPage}
           />

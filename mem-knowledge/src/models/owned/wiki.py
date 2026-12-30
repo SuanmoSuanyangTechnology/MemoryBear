@@ -132,11 +132,18 @@ class WikiReduceDelivery(WikiScope, KnowledgeBase):
     compact_used = Column(Integer, nullable=False)
     attempts = Column(Integer, nullable=False)
     deadline_at = Column(DateTime)
+    lease_until = Column(DateTime)
+    next_retry_at = Column(DateTime)
+    claimed_revision = Column(BigInteger)
 
     @declared_attr
     def __table_args__(cls):
         return (
             scope_fk("wiki_pages", "page_id", name="fk_wiki_delivery_page", ondelete="CASCADE"),
+            Index("ix_wiki_reduce_lease", "lease_until",
+                  postgresql_where=cls.lease_until.is_not(None)),
+            Index("ix_wiki_reduce_retry", "next_retry_at",
+                  postgresql_where=cls.next_retry_at.is_not(None)),
             CheckConstraint(
                 "status IN ('queued','running','retry_wait')", name="ck_wiki_delivery_status",
             ),
@@ -153,6 +160,9 @@ class WikiDocumentState(WikiScope, KnowledgeBase):
     mapped_version = Column(BigInteger, nullable=False, default=0)
     batch_id = Column(UUID(as_uuid=True))
     claimed_at = Column(DateTime)
+    lease_until = Column(DateTime)
+    next_retry_at = Column(DateTime)
+    worker_loss_count = Column(Integer, nullable=False, default=0, server_default="0")
     source_ready = Column(Boolean, nullable=False, default=False)
     plan_ready = Column(Boolean, nullable=False, default=False)
     stage = Column(String(32), nullable=False, default="waiting_source")
@@ -180,6 +190,10 @@ class WikiDocumentState(WikiScope, KnowledgeBase):
             CheckConstraint(
                 "requested_version > 0 AND mapped_version >= 0", name="ck_wiki_document_version"
             ),
+            Index("ix_wiki_map_lease", "lease_until",
+                  postgresql_where=cls.lease_until.is_not(None)),
+            Index("ix_wiki_map_due", "kb_id", "next_retry_at", "updated_at",
+                  postgresql_where=(cls.stage == "map_pending") & cls.batch_id.is_(None)),
             Index("ix_wiki_document_admission", "kb_id", "stage", "status", "document_id"),
             Index("ix_wiki_document_handoff", "admission_id", "publish_confirmed"),
         )

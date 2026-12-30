@@ -15,7 +15,11 @@ from sqlalchemy import select, update
 from src.common.timing import utcnow_naive
 from src.infrastructure.postgres import PostgresManager
 from src.models.references import MemoryConfigRow, Workspace
-from src.repositories.memory_config import RETRIEVAL_ENGINE_COLUMNS, SPATIOTEMPORAL_ANCHOR_COLUMNS
+from src.repositories.memory_config import (
+    CONFIDENCE_CALIBRATION_COLUMNS,
+    RETRIEVAL_ENGINE_COLUMNS,
+    SPATIOTEMPORAL_ANCHOR_COLUMNS,
+)
 
 
 class MemoryConfigMutationRepository:
@@ -78,6 +82,16 @@ class MemoryConfigMutationRepository:
                 setattr(row, field, value)
             await session.commit()
             return True
+
+    async def update_confidence_calibration(
+        self,
+        config_id: UUID,
+        workspace_id: UUID,
+        values: dict[str, Any],
+    ) -> dict[str, Any] | None:
+        return await self._update_owned_returning(
+            config_id, workspace_id, values, CONFIDENCE_CALIBRATION_COLUMNS
+        )
 
     async def update_spatiotemporal_anchor(
         self,

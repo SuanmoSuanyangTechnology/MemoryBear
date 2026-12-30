@@ -12,8 +12,9 @@ from uuid import UUID
 
 from auth_sdk.schema import UserContext
 from fastapi import HTTPException, Request
-from starlette.middleware.base import BaseHTTPMiddleware
-from starlette.responses import JSONResponse
+from redbear_model.bindings.api import authorized as reference_authorized
+from starlette.middleware.base import BaseHTTPMiddleware, RequestResponseEndpoint
+from starlette.responses import JSONResponse, Response
 
 from src.common.errors import BizCode, ProfileError
 from src.common.responses import error_response, failure
@@ -185,7 +186,9 @@ class MemoryAuthMiddleware(BaseHTTPMiddleware):
         self._config = config
         self._gateway = gateway_auth
 
-    async def dispatch(self, request: Request, call_next):
+    async def dispatch(self, request: Request, call_next: RequestResponseEndpoint) -> Response:
+        if reference_authorized(request):
+            return await call_next(request)
         if request.url.path in self._config.public_paths:
             return await call_next(request)
 

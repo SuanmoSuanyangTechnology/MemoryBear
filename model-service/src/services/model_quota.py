@@ -330,7 +330,7 @@ def check_model_activation_quota(func: Callable) -> Callable:
         if not model_id or not model_data:
             logger.warning("模型激活配额检查失败：缺少 model_id 或 model_data 参数")
             return
-        if not model_data.is_active:
+        if "is_active" not in model_data.model_fields_set or not model_data.is_active:
             return
 
         from .model_service import ModelConfigService
@@ -339,7 +339,7 @@ def check_model_activation_quota(func: Callable) -> Callable:
             existing_model = ModelConfigService.get_model_by_id(
                 db=db, model_id=model_id, tenant_id=tenant_id
             )
-            if not existing_model.is_active:
+            if existing_model.provider == ModelProvider.COMPOSITE and not existing_model.is_active:
                 logger.info(
                     "模型激活操作，检查配额: model_id=%s, tenant_id=%s", model_id, tenant_id
                 )

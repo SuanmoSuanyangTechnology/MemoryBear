@@ -332,6 +332,18 @@ async def run_job(job_id: str, owner: str) -> Dict[str, Any]:
 
         job_state.touch_job_heartbeat(job_id)
         memory_reembed_service.ensure_job_users(job_id, node_counts)
+        # A stale running row's worker died without writing its outcome.
+        # claimable_end_users selects it, but start_job_user only admits
+        # pending/failed, so demote it first or every re-dispatch would be
+        # skipped forever.
+        demoted = memory_reembed_service.fail_stale_job_users(job_id)
+        if demoted:
+            logger.warning(
+                "[MemoryReembed] demoted stale running rows for retry: "
+                "job=%s rows=%s",
+                job_id,
+                demoted,
+            )
         pending = memory_reembed_service.claimable_end_users(job_id)
         for end_user_id in pending:
             memory_reembed_service.dispatch_end_user_job(job_id, end_user_id)
@@ -648,6 +660,17 @@ def reconcile_active_jobs() -> Dict[str, Any]:
     skipped = 0
     for job_id, status, created_at, started_at in rows:
         job_id_str = str(job_id)
+        # Demote rows whose worker died without writing back before
+        # finalizing/redispatching, so an exhausted stale row finalizes and a
+        # retryable one becomes claimable again.
+        demoted = memory_reembed_service.fail_stale_job_users(job_id_str)
+        if demoted:
+            logger.warning(
+                "[MemoryReembed] reconciler demoted stale running rows: "
+                "job=%s rows=%s",
+                job_id_str,
+                demoted,
+            )
         if memory_reembed_service.finalize_job_if_complete(job_id_str) is not None:
             finalized += 1
             continue

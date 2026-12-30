@@ -11,6 +11,7 @@ from fastapi.responses import JSONResponse
 from observability_core.request_logging import log_request_failure
 
 from ...application.runtime import ProcessRuntime
+from ..permission_dependencies import exempt
 from ..schemas.health import ComponentHealth, HealthResponse
 
 router = APIRouter(prefix="/health", tags=["Health"])
@@ -45,6 +46,7 @@ async def _probe_component(
 
 
 @router.get("/live", response_model=HealthResponse)
+@exempt("健康检查：存活探针")
 async def live(request: Request) -> HealthResponse:
     runtime: ProcessRuntime = request.app.state.runtime
     return HealthResponse(
@@ -56,6 +58,7 @@ async def live(request: Request) -> HealthResponse:
 
 
 @router.get("/ready", response_model=HealthResponse)
+@exempt("健康检查：就绪探针")
 async def ready(request: Request) -> HealthResponse | JSONResponse:
     runtime: ProcessRuntime = request.app.state.runtime
     timeout_seconds = runtime.settings.kb_health_probe_timeout_seconds

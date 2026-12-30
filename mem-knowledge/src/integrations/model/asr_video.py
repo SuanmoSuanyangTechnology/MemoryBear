@@ -73,7 +73,7 @@ class VideoUnderstandingChunkModel:
         filename: str = "",
         **kwargs: Any,
     ) -> tuple[str, int]:
-        """视频 → 带时间戳转录文本（``video_bytes`` 等参数仅为接口对齐）。"""
+        """视频 → 按主题分段的理解文本（``video_bytes`` 等参数仅为接口对齐）。"""
 
         del system, history, gen_conf, video_bytes, filename, kwargs
         response = self._model.invoke(

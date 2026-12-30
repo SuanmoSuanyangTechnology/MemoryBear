@@ -45,7 +45,7 @@ def candidate_from_chunk(
 def chunk_identity(chunk: DocumentChunk) -> tuple[Any, ...]:
     metadata = chunk.metadata or {}
     if metadata.get("doc_id"):
-        return ("doc_id", metadata["doc_id"])
+        return ("doc_id", metadata.get("document_id"), metadata["doc_id"])
     if metadata.get("document_id") is not None and metadata.get("sort_id") is not None:
         return ("document_sort", metadata["document_id"], metadata["sort_id"])
     return ("content", chunk.page_content)
@@ -65,6 +65,7 @@ def retrieval_identity(
         return (
             "unit_id",
             str(knowledge_id or metadata.get("knowledge_id") or ""),
+            metadata.get("document_id"),
             metadata["_unit_id"],
         )
     return chunk_identity(chunk)
@@ -82,7 +83,7 @@ def _return_chunk_key(candidate: RetrievalCandidate) -> tuple[Any, ...]:
     metadata = candidate.chunk.metadata or {}
     return_id = metadata.get("_return_chunk_id")
     if metadata.get("_unit_id") and return_id:
-        return (candidate.knowledge_id, "doc_id", str(return_id))
+        return (candidate.knowledge_id, "doc_id", metadata.get("document_id"), str(return_id))
     return _chunk_key(candidate)
 
 

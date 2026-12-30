@@ -17,6 +17,12 @@
       "file_operation_error": "文件操作失败"
     },
     "api": {
+      "manual_channel_in_use": "旧版模型或分组仍依赖此渠道，请先调整模型配置或分组成员。",
+      "connection_authentication_failed": "API Key 验证失败，请检查密钥和服务地址。",
+      "connection_forbidden": "当前 API Key 无权获取模型列表，请检查权限。",
+      "connection_timeout": "获取模型列表超时，未保存，请稍后重试。",
+      "connection_unavailable": "无法获取完整的模型列表，请检查服务地址及模型列表接口。",
+      "manual_channel_credentials": "请在该模型绑定的原手动渠道中管理凭据",
       "quota_exceeded": "{resource} 配额已超限"
     },
     "validation": {
@@ -29,6 +35,10 @@
       "model": "模型"
     },
     "invoke": {
+      "sampling": "上游模型要求 {field} 为 {value}，请检查采样参数或省略该参数。",
+      "sampling_unsupported": "上游模型不支持当前的 {field} 设置，请调整或省略该参数。",
+      "unavailable": "上游模型已下架或不可用，请切换模型。",
+      "pricing_group": "当前计费分组不支持该模型，请切换模型或联系管理员。",
       "quota_tenant": "租户余额不足，请充值后再试",
       "quota_project": "项目可用额度不足，请调整项目预算后再试",
       "quota_api_key": "当前 API Key 额度已用完，请更换密钥或联系管理员",

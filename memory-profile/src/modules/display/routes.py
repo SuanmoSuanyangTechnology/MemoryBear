@@ -19,10 +19,14 @@ from src.modules.display.handler import (
     RetrievedPageApiResponse,
     WrittenPageApiResponse,
 )
+from src.permission_runtime import require_tenant_menu
 from src.schemas.display import ActivityCompositionData, ActivityStatisticsData
 
 router = APIRouter(prefix="/memory-display", tags=["Memory Display"])
 Context = Annotated[MemoryPrincipal, Depends(require_memory_context)]
+_USER_MEMORY = Depends(
+    require_tenant_menu("business.user_memory", resource_guard="current_workspace")
+)
 
 
 async def _display_timezone(
@@ -46,7 +50,14 @@ def _handler(request: Request) -> MemoryDisplayHandler:
     return MemoryDisplayHandler(request.app.state.runtime)
 
 
-@router.get("/activity-statistics", response_model=ApiResponse[ActivityStatisticsData | dict])
+_HOME = Depends(require_tenant_menu("business.home", resource_guard="current_workspace"))
+
+
+@router.get(
+    "/activity-statistics",
+    response_model=ApiResponse[ActivityStatisticsData | dict],
+    dependencies=[_HOME],
+)
 async def get_yearly_activity_statistics(
     request: Request,
     context: Context,
@@ -56,7 +67,11 @@ async def get_yearly_activity_statistics(
     return await _handler(request).get_yearly_activity_statistics(context, year, timezone_name)
 
 
-@router.get("/activity-composition", response_model=ApiResponse[ActivityCompositionData | dict])
+@router.get(
+    "/activity-composition",
+    response_model=ApiResponse[ActivityCompositionData | dict],
+    dependencies=[_HOME],
+)
 async def get_monthly_activity_composition(
     request: Request,
     context: Context,
@@ -69,7 +84,7 @@ async def get_monthly_activity_composition(
     )
 
 
-@router.get("/written", response_model=WrittenPageApiResponse)
+@router.get("/written", response_model=WrittenPageApiResponse, dependencies=[_USER_MEMORY])
 @external_api
 async def get_written(
     request: Request,
@@ -90,7 +105,7 @@ async def get_written(
     )
 
 
-@router.get("/retrieved", response_model=RetrievedPageApiResponse)
+@router.get("/retrieved", response_model=RetrievedPageApiResponse, dependencies=[_USER_MEMORY])
 @external_api
 async def get_retrieved(
     request: Request,
@@ -111,7 +126,7 @@ async def get_retrieved(
     )
 
 
-@router.get("/engines", response_model=EnginePageApiResponse)
+@router.get("/engines", response_model=EnginePageApiResponse, dependencies=[_USER_MEMORY])
 @external_api
 async def get_engines(
     request: Request,
@@ -136,7 +151,7 @@ async def get_engines(
     )
 
 
-@router.get("/all", response_model=AllPageApiResponse)
+@router.get("/all", response_model=AllPageApiResponse, dependencies=[_USER_MEMORY])
 @external_api
 @check_memory_privacy
 async def get_all(

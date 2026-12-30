@@ -15,7 +15,6 @@ from app.repositories.neo4j.statement_repository import StatementRepository
 from app.services.memory_config_service import (
     MemoryConfigService,
     _effective_workspace_models,
-    _get_default_model_preset,
 )
 
 logger = logging.getLogger(__name__)
@@ -108,12 +107,7 @@ def _get_interest_llm_client(db: Any, end_user_id: str):
         raise ValueError(f"Memory configuration not found: {config_id}")
 
     _, workspace = config_with_workspace
-    preset = (
-        _get_default_model_preset(db)
-        if workspace.is_default_config
-        else None
-    )
-    llm_model_id = _effective_workspace_models(workspace, preset)["llm"]
+    llm_model_id = _effective_workspace_models(workspace)["llm"]
     llm_uuid, _ = validate_and_resolve_model_id(
         llm_model_id,
         "llm",

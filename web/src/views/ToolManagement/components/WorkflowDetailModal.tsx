@@ -14,8 +14,8 @@ export interface WorkflowDetailModalRef {
 }
 
 interface WorkflowDetailModalProps {
-  onEdit: (item: WorkflowToolItem) => void;
-  onDelete: (item: WorkflowToolItem) => void;
+  onEdit?: (item: WorkflowToolItem) => void;
+  onDelete?: (item: WorkflowToolItem) => void;
   getStatusTag: (status: string) => ReactNode;
 }
 
@@ -66,12 +66,12 @@ const WorkflowDetailModal = forwardRef<WorkflowDetailModalRef, WorkflowDetailMod
 
     const handleEdit = () => {
       handleClose();
-      if (currentItem) onEdit(currentItem);
+      if (currentItem) onEdit?.(currentItem);
     };
 
     const handleDelete = () => {
       handleClose();
-      if (currentItem) onDelete(currentItem);
+      if (currentItem) onDelete?.(currentItem);
     };
 
     const inputParams = detail?.workflow_config?.input_parameters || [];
@@ -93,8 +93,8 @@ const WorkflowDetailModal = forwardRef<WorkflowDetailModalRef, WorkflowDetailMod
           : null
         }
         footer={[
-          <Button key="edit" type="primary" onClick={handleEdit}>{t('common.edit')}</Button>,
-          <Button key="delete" danger onClick={handleDelete}>{t('common.delete')}</Button>
+          ...(onEdit ? [<Button key="edit" type="primary" onClick={handleEdit}>{t('common.edit')}</Button>] : []),
+          ...(onDelete ? [<Button key="delete" danger onClick={handleDelete}>{t('common.delete')}</Button>] : []),
         ]}
         width={640}
       >

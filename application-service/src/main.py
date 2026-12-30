@@ -9,7 +9,17 @@ from contextlib import asynccontextmanager
 
 from fastapi import FastAPI
 from observability_core.middleware import TraceIdMiddleware
+from observability_core.p0 import install_p0
 from observability_core.request_logging import RequestLoggingFastAPI
+from redbear_model.bindings import client as references
+from redbear_model.bindings import community
+from redbear_model.bindings.api import install as install_model_references
+
+from .bootstrap import resolve_bootstrap_paths
+from .permission_runtime import _validate_permission_routes, configure_permission_runtime
+
+# 权限装配必须先于路由模块 import：路由装饰期就要拿到身份与数据库依赖。
+configure_permission_runtime()
 
 from .api.error_handlers import register_error_handlers
 from .api.router import internal_v1_router, mount_registered_routers
@@ -87,6 +97,17 @@ def create_app(settings: AppServiceSettings | None = None) -> FastAPI:
 
     @asynccontextmanager
     async def lifespan(application: FastAPI) -> AsyncIterator[None]:
+        await references.activate(application.state.reference_host)
+        try:
+            problems = await asyncio.to_thread(
+                _validate_permission_routes, application, runtime.database
+            )
+            if problems:
+                raise RuntimeError("应用服务权限对账失败：\n" + "\n".join(problems))
+        except Exception:
+            await runtime.aclose()
+            raise
+
         # Built here, not in create_app: grpc.aio requires a running event loop,
         # and create_app() runs at module import before uvicorn starts the loop.
         grpc_server = build_grpc_server(
@@ -102,6 +123,10 @@ def create_app(settings: AppServiceSettings | None = None) -> FastAPI:
                 await gateway_auth.start()
             except Exception:
                 logger.exception("gateway auth refresh start failed")
+            # 预热 JWKS 缓存：重启后的进程首个请求不应依赖 identity 可用；
+            # 拉取失败不阻断启动，首个请求会重试并返回可重试的 503。
+            if hasattr(gateway_auth, "prefetch_jwks"):
+                await gateway_auth.prefetch_jwks()
         # Workflow nodes (code / http_request) resolve this client lazily, so it
         # must exist before serving traffic.
         await init_http_client()
@@ -171,8 +196,20 @@ def create_app(settings: AppServiceSettings | None = None) -> FastAPI:
     # Enterprise-only surfaces (community market write entry, whole-package
     # approve orchestration). Community builds register nothing → no routes.
     mount_registered_routers()
+    install_model_references(
+        application, "application",
+        lambda request: request.app.state.runtime.database.async_session(),
+        host=community.load(
+            "application", mode=service_settings.deployment_mode,
+            root=resolve_bootstrap_paths().repository_root,
+        ) if service_settings.application_service_auth_mode == "direct" else None,
+    )
     application.include_router(internal_v1_router)
 
+    async def readiness() -> bool:
+        return application.state.runtime.readiness.is_ready
+
+    install_p0(application, service_name="application-service", readiness=readiness)
     register_error_handlers(application)
 
     # The stack is normally built on the first request; build it here so a

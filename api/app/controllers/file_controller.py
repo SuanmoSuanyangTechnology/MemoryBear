@@ -1,5 +1,4 @@
 import asyncio
-import os
 from typing import Any, Optional
 import uuid
 
@@ -10,9 +9,19 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import Session
 from starlette.background import BackgroundTask
 
-from error_core.knowledge_upload import UploadCreated, UploadedDocument, upload_responses
+from mem_storage import UnsafeStorageKey
+from error_core.knowledge_upload import (
+    InvalidUploadFilename,
+    UploadCreated,
+    UploadedDocument,
+    upload_responses,
+    validate_document_upload_filename,
+    validate_upload_filename,
+)
 
 from app.core.config import settings
+from app.core.error_codes import BizCode
+from app.core.exceptions import BusinessException
 from app.core.logging_config import get_api_logger
 from app.core.response_utils import success
 from app.db import get_async_db, get_db
@@ -26,12 +35,11 @@ from app.models.knowledge_model import Knowledge
 from app.models.user_model import User
 from app.schemas import file_schema, document_schema
 from app.schemas.response_schema import ApiResponse
-from app.services import file_service, document_service
+from app.services import file_service
 from app.services.folder_hierarchy import validate_file_hierarchy
 from app.services.knowledge_service import get_knowledge_by_id as get_kb_by_id
 from app.services.file_storage_service import (
     FileStorageService,
-    generate_kb_file_key,
     get_file_storage_service,
 )
 from app.services.file_service import _is_qa_doc
@@ -212,6 +220,17 @@ async def upload_file_v1(
     raise KnowledgeUnavailableError("Knowledge upload requires the remote service")
 
 
+def _require_upload_target(db: Session, kb_id: uuid.UUID, parent_id: uuid.UUID, current_user: User) -> Knowledge:
+    knowledge = file_service.get_upload_knowledge(db, kb_id, current_user)
+    if not knowledge:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="The knowledge base does not exist or access is denied",
+        )
+    _require_parent_folder(db, kb_id, parent_id, current_user)
+    return knowledge
+
+
 @router.post("/file", response_model=ApiResponse)
 @cur_workspace_access_guard()
 @check_knowledge_capacity_quota
@@ -229,10 +248,9 @@ async def upload_file(
         request: Request = None,
 ):
     """Upload file to storage backend"""
-    api_logger.info(f"upload file request: kb_id={kb_id}, parent_id={parent_id}, filename={file.filename}")
+    api_logger.info("Upload file request kb_id=%s parent_id=%s", kb_id, parent_id)
 
-    db_knowledge = _require_workspace_knowledge(db, kb_id, current_user)
-    _require_parent_folder(db, kb_id, parent_id, current_user)
+    db_knowledge = _require_upload_target(db, kb_id, parent_id, current_user)
 
     contents = await file.read()
     file_size = len(contents)
@@ -241,48 +259,30 @@ async def upload_file(
     if file_size > settings.MAX_FILE_SIZE:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=f"File size exceeds {settings.MAX_FILE_SIZE} byte limit")
 
-    _, file_extension = os.path.splitext(file.filename)
-    file_ext = file_extension.lower()
-
-    # Create File record
-    upload_file_data = file_schema.FileCreate(
-        kb_id=kb_id, created_by=current_user.id, parent_id=parent_id,
-        file_name=file.filename, file_ext=file_ext, file_size=file_size,
-    )
-    db_file = file_service.create_file(db=db, file=upload_file_data, current_user=current_user)
-
-    # Upload to storage backend
-    file_key = generate_kb_file_key(kb_id=kb_id, file_id=db_file.id, file_ext=file_ext)
     try:
-        await storage_service.storage.upload(file_key=file_key, content=contents, content_type=file.content_type)
-    except Exception as e:
-        api_logger.error(f"Storage upload failed: {e}")
-        raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail=f"File storage failed: {str(e)}")
+        file_ext = validate_document_upload_filename(file.filename or "")
+    except InvalidUploadFilename:
+        raise BusinessException("Invalid file name", BizCode.INVALID_PARAMETER) from None
+    except ValueError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_415_UNSUPPORTED_MEDIA_TYPE,
+            detail="Unsupported file format",
+        ) from exc
 
-    # Save file_key
-    db_file.file_key = file_key
-    db.commit()
-    db.refresh(db_file)
-
-    # Create document (inherit parser_config from knowledge base)
-    default_parser_config = {
-        "layout_recognize": "DeepDOC", "chunk_token_num": 128, "delimiter": "\n",
-        "auto_keywords": 0, "auto_questions": 0, "html4excel": "false"
-    }
     try:
-        if db_knowledge and db_knowledge.parser_config:
-            default_parser_config.update(dict(db_knowledge.parser_config))
+        db_document = await file_service.upload_document(
+            db, storage_service, current_user,
+            kb_id=kb_id, parent_id=parent_id, filename=file.filename, file_ext=file_ext,
+            content=contents, content_type=file.content_type, parser_config=db_knowledge.parser_config,
+        )
+    except UnsafeStorageKey:
+        raise BusinessException("Invalid storage key", BizCode.INVALID_PARAMETER) from None
     except Exception:
-        pass
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail="File upload failed",
+        ) from None
 
-    create_data = document_schema.DocumentCreate(
-        kb_id=kb_id, created_by=current_user.id, file_id=db_file.id,
-        file_name=db_file.file_name, file_ext=db_file.file_ext, file_size=db_file.file_size,
-        file_meta={}, parser_id="naive", parser_config=default_parser_config
-    )
-    db_document = document_service.create_document(db=db, document=create_data, current_user=current_user)
-
-    api_logger.info(f"File upload successfully: {file.filename} (file_id: {db_file.id}, document_id: {db_document.id})")
     return success(data=jsonable_encoder(document_schema.Document.model_validate(db_document)), msg="File upload successful")
 
 
@@ -299,8 +299,7 @@ async def custom_text(
         request: Request = None,
 ):
     """Custom text upload"""
-    db_knowledge = _require_workspace_knowledge(db, kb_id, current_user)
-    _require_parent_folder(db, kb_id, parent_id, current_user)
+    db_knowledge = _require_upload_target(db, kb_id, parent_id, current_user)
     content_bytes = create_data.content.encode('utf-8')
     file_size = len(content_bytes)
     if file_size == 0:
@@ -308,32 +307,24 @@ async def custom_text(
     if file_size > settings.MAX_FILE_SIZE:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=f"Content size exceeds {settings.MAX_FILE_SIZE} byte limit")
 
-    upload_file_data = file_schema.FileCreate(
-        kb_id=kb_id, created_by=current_user.id, parent_id=parent_id,
-        file_name=f"{create_data.title}.txt", file_ext=".txt", file_size=file_size,
-    )
-    db_file = file_service.create_file(db=db, file=upload_file_data, current_user=current_user)
-
-    # Upload to storage backend
-    file_key = generate_kb_file_key(kb_id=kb_id, file_id=db_file.id, file_ext=".txt")
     try:
-        await storage_service.storage.upload(file_key=file_key, content=content_bytes, content_type="text/plain")
-    except Exception as e:
-        api_logger.error(f"Storage upload failed: {e}")
-        raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail=f"File storage failed: {str(e)}")
+        validate_upload_filename(f"{create_data.title}.txt")
+    except InvalidUploadFilename:
+        raise BusinessException("Invalid file name", BizCode.INVALID_PARAMETER) from None
 
-    db_file.file_key = file_key
-    db.commit()
-    db.refresh(db_file)
-
-    create_document_data = document_schema.DocumentCreate(
-        kb_id=kb_id, created_by=current_user.id, file_id=db_file.id,
-        file_name=db_file.file_name, file_ext=db_file.file_ext, file_size=db_file.file_size,
-        file_meta={}, parser_id="naive",
-        parser_config={"layout_recognize": "DeepDOC", "chunk_token_num": 128, "delimiter": "\n",
-                       "auto_keywords": 0, "auto_questions": 0, "html4excel": "false"}
-    )
-    db_document = document_service.create_document(db=db, document=create_document_data, current_user=current_user)
+    try:
+        db_document = await file_service.upload_document(
+            db, storage_service, current_user,
+            kb_id=kb_id, parent_id=parent_id, filename=f"{create_data.title}.txt", file_ext=".txt",
+            content=content_bytes, content_type="text/plain",
+        )
+    except UnsafeStorageKey:
+        raise BusinessException("Invalid storage key", BizCode.INVALID_PARAMETER) from None
+    except Exception:
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail="Custom text upload failed",
+        ) from None
 
     # 文档已落库并计入知识容量用量，提交后评估告警。
     await report_quota_change(

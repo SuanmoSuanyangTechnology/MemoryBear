@@ -54,7 +54,7 @@ logger = logging.getLogger(__name__)
 # Idempotency-Key 是契约要求的幂等键（外部目录安装等写接口），非凭据，必须透传。
 _FORWARD_HEADERS = (
     "accept", "accept-language", "content-type", "content-length", "range",
-    "idempotency-key", "mcp-protocol-version",
+    "idempotency-key", "mcp-protocol-version", "if-none-match",
 )
 # Hop-by-hop/length headers stripped from responses: streaming rebuilds the
 # framing itself. Attachment downloads re-add the upstream content-length (raw

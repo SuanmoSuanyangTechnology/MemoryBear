@@ -28,8 +28,11 @@ class TaskName(StrEnum):
     publishing tasks.
     """
 
+    FIELD_BACKFILL_DISPATCH = "memory_jobs.field_backfill.dispatch"
+    FIELD_BACKFILL_EXECUTE = "memory_jobs.field_backfill.execute"
     #: Smokes the worker path end to end (no DB, no LLM).
     HEALTH_PING = "memory_jobs.health.ping"
+    PREDICTION_REPORT_PDF = "memory_jobs.prediction_report.render_pdf"
     #: One user's insight + summary cache columns.
     PROFILE_CACHE_GENERATE = "memory_jobs.profile_cache.generate"
     #: Fan a whole workspace out into ``PROFILE_CACHE_GENERATE`` units.
@@ -40,12 +43,39 @@ class TaskName(StrEnum):
     INTEREST_DISTRIBUTION_INIT_FOR_USERS = "memory_jobs.interest_distribution.init_for_users"
     #: Periodic sweep that dispatches stale profile-cache units.
     PROFILE_CACHE_SCAN = "memory_jobs.profile_cache.scan"
+    MEMORY_INCREMENT_WRITE_TOTAL = "memory_jobs.memory_increment.write_total"
+    MEMORY_INCREMENT_WRITE_ALL_WORKSPACES = "memory_jobs.memory_increment.write_all_workspaces"
+    WORKSPACE_STATISTICS_SCAN = "memory_jobs.workspace_statistics.scan"
+    WORKSPACE_STATISTICS_SNAPSHOT = "memory_jobs.workspace_statistics.snapshot"
+    #: Re-embed jobs: reconcile driver, fan-out driver and per-user rebuild.
+    REEMBED_SCAN = "memory_jobs.reembed.scan"
+    REEMBED_RUN_JOB = "memory_jobs.reembed.run_job"
+    REEMBED_END_USER = "memory_jobs.reembed.end_user"
+    AI_PERSONALITY_SCAN = "memory_jobs.ai_personality.scan"
+    AI_PERSONALITY_EXTRACT = "memory_jobs.ai_personality.extract_for_user"
+    USER_TAGS_SCAN = "memory_jobs.user_tags.scan"
+    USER_TAGS_REFRESH = "memory_jobs.user_tags.refresh"
+    #: Periodic sweep dispatching soft deletion of expired temporary end users.
+    EXPIRED_END_USER_SCAN = "memory_jobs.expired_end_user.scan"
+    #: Soft-delete one expired temporary end user under the memory_write lock.
+    EXPIRED_END_USER_DELETE = "memory_jobs.expired_end_user.delete"
+    #: Periodic sweep dispatching cleanup of draft end users linked to a user.
+    DRAFT_DATA_SCAN = "memory_jobs.draft_data.scan"
+    #: Deactivate one draft end user, then delete its graph nodes and enqueue outbox deletes.
+    DRAFT_DATA_CLEAN = "memory_jobs.draft_data.clean"
     GDS_TOPOLOGY_SCAN = "memory_jobs.gds_topology.scan"
     GDS_TOPOLOGY_COMPUTE = "memory_jobs.gds_topology.compute"
     METADATA_MIGRATION_SCAN = "memory_jobs.metadata_migration.scan"
     METADATA_MIGRATION_DO = "memory_jobs.metadata_migration.do"
     RAG_PROFILE_GENERATE = "memory_jobs.dashboard.rag_profile_generate"
+    EMOTION_STATS_SCAN = "memory_jobs.emotion_stats.scan"
+    EMOTION_STATS_SYNC_FOR_USER = "memory_jobs.emotion_stats.sync_for_user"
+    IMPLICIT_EMOTIONS_SCAN = "memory_jobs.implicit_emotions.scan"
+    IMPLICIT_EMOTIONS_REFRESH = "memory_jobs.implicit_emotions.refresh"
+    IMPLICIT_EMOTIONS_INIT_FOR_USERS = "memory_jobs.implicit_emotions.init_for_users"
     EMOTION_SUGGESTIONS_GENERATE = "memory_jobs.emotion.suggestions_generate"
+    FORGETTING_SCAN = "memory_jobs.forgetting.scan"
+    FORGETTING_RUN_FOR_USER = "memory_jobs.forgetting.run_for_user"
     FORGETTING_TRIGGER = "memory_jobs.forgetting.trigger"
     WORKING_MEMORY_DETAIL_GENERATE = "memory_jobs.working_memory.detail_generate"
     SCENE_SUMMARY_GENERATE = "memory_jobs.scene_summary.generate"
@@ -142,6 +172,9 @@ class QueueName(StrEnum):
     #: dispatch other units (the fallback write sweep), so a small dedicated
     #: worker keeps them from waiting behind LLM-bound memory work.
     MEMORY_SWEEP = "memory_sweep_tasks"
+    #: Graph-write queue. Graph extraction is the heaviest LLM-bound unit and
+    #: must not share a thread pool with user-facing generation tasks.
+    MEMORY_GRAPH = "memory_graph_tasks"
 
 
 #: Highest priority number the queues are declared with (AMQP
@@ -198,17 +231,34 @@ _PROJECTION_TASKS = frozenset(
 #: Dispatch-only sweeps that run on their own queue, apart from the work queue.
 _SWEEP_TASKS = frozenset(
     {
+        TaskName.WORKSPACE_STATISTICS_SCAN.value,
+        TaskName.AI_PERSONALITY_SCAN.value,
+        TaskName.FIELD_BACKFILL_DISPATCH.value,
+        TaskName.USER_TAGS_SCAN.value,
+        TaskName.EXPIRED_END_USER_SCAN.value,
+        TaskName.DRAFT_DATA_SCAN.value,
         TaskName.SCENE_COMMUNITY_SCAN_PENDING.value,
         TaskName.SCENE_SUMMARY_SCAN_IDLE.value,
+        TaskName.FORGETTING_SCAN.value,
         TaskName.GDS_TOPOLOGY_SCAN.value,
+        TaskName.EMOTION_STATS_SCAN.value,
+        TaskName.IMPLICIT_EMOTIONS_SCAN.value,
         TaskName.FLUSH_CONVERSATION.value,
+        TaskName.REEMBED_SCAN.value,
     }
 )
 
 
 #: Fast writes get their own queue so a burst of single-message units cannot
-#: starve the graph-extraction work (and vice versa).
-_FAST_TASKS = frozenset({TaskName.WRITE_FAST.value})
+#: starve the graph-extraction work (and vice versa). The RAG index write is the
+#: same shape (one message, embedding + ES upsert), so it shares that queue.
+_FAST_TASKS = frozenset(
+    {TaskName.WRITE_FAST.value, TaskName.WRITE_RAG.value}
+)
+
+#: Graph writes get their own queue: extraction is the heaviest LLM-bound unit
+#: and must not share a pool with the generation tasks.
+_GRAPH_TASKS = frozenset({TaskName.WRITE_GRAPH.value})
 
 
 def _queue_for(task: TaskName) -> str:
@@ -220,6 +270,8 @@ def _queue_for(task: TaskName) -> str:
         return QueueName.MEMORY_SWEEP.value
     if task.value in _FAST_TASKS:
         return QueueName.MEMORY_FAST.value
+    if task.value in _GRAPH_TASKS:
+        return QueueName.MEMORY_GRAPH.value
     return QueueName.MEMORY_JOBS.value
 
 

@@ -3,14 +3,14 @@
 from dataclasses import dataclass
 from uuid import UUID
 
-from redbear_model import ModelConfigSnapshot, ModelProvider
+from redbear_model import ModelConfigSnapshot
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import Session
 
 from ..models.references import Workspace
 from ..parser_configuration import DocumentConfiguration, KnowledgeConfiguration
 from ..repositories.model_registry import AsyncSQLModelRegistry, SyncSQLModelRegistry
-from .knowledge_model_validation import matches_knowledge_model_field
+from .knowledge_model_validation import knowledge_model_accessible, matches_knowledge_model_field
 
 DOCUMENT_MEDIA_FIELDS = {
     "vision": "image2text_id",
@@ -54,14 +54,8 @@ def _workspace_media_candidates(
 def _can_inherit_workspace_model(
     field_name: str, model: ModelConfigSnapshot, workspace: Workspace,
 ) -> bool:
-    return (
-        (
-            model.tenant_id == workspace.tenant_id
-            or model.provider == ModelProvider.SPEEDBEAR and model.is_public
-        )
-        and model.is_active
-        and not model.is_deprecated
-        and matches_knowledge_model_field(field_name, model.profile, model.provider)
+    return knowledge_model_accessible(model, workspace.tenant_id) and matches_knowledge_model_field(
+        field_name, model.profile, model.provider,
     )
 
 

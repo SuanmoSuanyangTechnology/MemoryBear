@@ -14,6 +14,7 @@ interface StageCardProps {
   log?: LogItem
   loading: boolean
   expanded?: boolean
+  agentContext?: string
   onToggle: () => void
 }
 
@@ -29,10 +30,11 @@ const StageCard: FC<StageCardProps> = ({
   log,
   loading,
   expanded,
+  agentContext,
   onToggle,
 }) => {
   const { t } = useTranslation()
-  const canExpand = log?.status !== 'skipped' && stageKey !== 'hybridRetrieval' && (log?.status !== 'failed' || stageKey.startsWith('community'))
+  const canExpand = log?.status !== 'skipped' && (log?.status !== 'failed' || stageKey.startsWith('community'))
   const statusKey = !log
     ? loading ? 'running' : 'waiting'
     : log.status === 'failed'
@@ -101,7 +103,7 @@ const StageCard: FC<StageCardProps> = ({
         </Flex>
         {canExpand && isOpen && log && (
           <ContentWrapper>
-            <StageContent stage={stageKey} log={log} />
+            <StageContent stage={stageKey} log={log} agentContext={agentContext} />
           </ContentWrapper>
         )}
       </div>

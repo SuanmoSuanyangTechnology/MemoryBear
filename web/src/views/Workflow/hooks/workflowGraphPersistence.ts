@@ -1,13 +1,12 @@
 import { Node, History, type Edge } from '@antv/x6';
 import type { DragEvent } from 'react';
 import dayjs from 'dayjs';
-import { saveWorkflowConfig } from '@/api/application';
 import { edgeAttrs, graphNodeLibrary, nodeLibrary, hasErrorHandleNodes } from '../constant';
 import type { NodeProperties, WorkflowConfig } from '../types';
 import { normalizeAgentConfig } from '../utils/normalizeAgentConfig';
 import type { WorkflowGraphContext } from './types';
 
-export const createWorkflowGraphPersistence = ({ graphRef, config, setConfig, chatVariables, setChatVariables, envVariables, setEnvVariables, featuresRef, message, t }: Pick<WorkflowGraphContext, 'graphRef' | 'config' | 'setConfig' | 'chatVariables' | 'setChatVariables' | 'envVariables' | 'setEnvVariables' | 'featuresRef' | 'message' | 't'>) => {
+export const createWorkflowGraphPersistence = ({ graphRef, config, chatVariables, envVariables, featuresRef, t }: Pick<WorkflowGraphContext, 'graphRef' | 'config' | 'chatVariables' | 'envVariables' | 'featuresRef' | 't'>) => {
   const onDrop = (event: DragEvent) => {
     if (!graphRef.current) return;
     event.preventDefault();
@@ -100,15 +99,8 @@ export const createWorkflowGraphPersistence = ({ graphRef, config, setConfig, ch
       });
     }
   };
-  /**
-   * Save workflow configuration to backend
-   * Serializes graph state (nodes, edges, variables) and sends to API
-   * @param flag - Whether to show success message (default: true)
-   * @returns Promise that resolves when save is complete
-   */
-  const handleSave = (flag = true) => {
-    if (!graphRef.current || !config) return Promise.resolve()
-    return new Promise((resolve, reject) => {
+  const serialize = (): WorkflowConfig => {
+      if (!graphRef.current || !config) throw new Error('Workflow configuration unavailable')
       const nodes = graphRef.current?.getNodes().filter((node: Node) => {
         const nodeData = node.getData();
         return nodeData?.type !== 'add-node';
@@ -186,7 +178,7 @@ export const createWorkflowGraphPersistence = ({ graphRef, config, setConfig, ch
                 }
               } else if (data.type === 'http-request' && key === 'body' && data.config[key] && 'defaultValue' in data.config[key]) {
                 const value = data.config[key].defaultValue
-                itemConfig[key] = value
+                itemConfig[key] = { ...value }
                 if (value.content_type === 'json' && value.data && value.data !== '') {
                   itemConfig[key].data = value.data.replace(/\u00a0/g, ' ')
                 } else {
@@ -321,27 +313,7 @@ export const createWorkflowGraphPersistence = ({ graphRef, config, setConfig, ch
             }) === index;
           }),
       }
-      saveWorkflowConfig(config.app_id, params as WorkflowConfig)
-        .then((res) => {
-          if (flag) {
-            message.success({ content: t('common.saveSuccess'), duration: 1 })
-          }
-          const { variables, environment_variables, ...rest } = res as WorkflowConfig
-          const initChatVariables = variables.map(v => {
-            const { default: _, ...cleanV } = v
-            return {
-              ...cleanV,
-              defaultValue: v.default ?? ''
-            }
-          })
-          setChatVariables(initChatVariables)
-          setEnvVariables(environment_variables ?? [])
-          setConfig({ ...rest, variables: initChatVariables, environment_variables: environment_variables ?? [] })
-          resolve(res)
-        }).catch(error => {
-          reject(error)
-        })
-    })
+      return params as WorkflowConfig
   }
-  return { onDrop, handleSave };
+  return { onDrop, serialize };
 };

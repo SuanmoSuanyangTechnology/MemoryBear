@@ -7,17 +7,27 @@ import contextlib
 import logging
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
+from typing import TYPE_CHECKING
+
+
+if TYPE_CHECKING:
+    from .services.platform_inference import PlatformInference
 
 from fastapi import FastAPI
 from observability_core.logging import setup_logging
 from observability_core.middleware import TraceIdMiddleware
+from observability_core.p0 import install_p0
 from observability_core.request_logging import RequestLoggingFastAPI
+from redbear_model.bindings import client as references
+from redbear_model.bindings import community
+from redbear_model.bindings.api import install as install_model_references
 
 from .api.error_handlers import register_error_handlers
 from .api.router import internal_v1_router
+from .api.routes.health import check_components
 from .api.schemas.response_schema import ApiResponse
-from .auth import ModelAuthConfig, ModelAuthMiddleware, _load_gateway_auth
-from .bootstrap import get_settings
+from .auth import DirectBillingAuth, ModelAuthConfig, ModelAuthMiddleware, _load_gateway_auth
+from .bootstrap import get_settings, resolve_bootstrap_paths
 from .config import ModelServiceSettings, configure_settings
 from .grpc.server import build_grpc_server
 from .i18n import LanguageContextMiddleware, load_catalogs
@@ -64,12 +74,17 @@ def _sync_seed_models(runtime: ProcessRuntime, settings: ModelServiceSettings) -
         logger.warning("加载预定义模型时出错: %s", exc)
 
 
-def create_app(settings: ModelServiceSettings | None = None) -> FastAPI:
-    """Construct the internal API without connecting to dependencies."""
+def create_app(
+    settings: ModelServiceSettings | None = None,
+    *,
+    platform: PlatformInference | None = None,
+) -> FastAPI:
+    """平台推理由运行时关闭，结算仅由独立 Celery Worker 执行。"""
 
     load_catalogs()
     service_settings = settings or get_settings()
     setup_logging(
+        otel=True,
         service_name="model-service",
         level=service_settings.model_service_log_level,
         log_format=service_settings.model_service_log_format,
@@ -81,6 +96,7 @@ def create_app(settings: ModelServiceSettings | None = None) -> FastAPI:
     configure_i18n(service_settings.i18n_default_language)
     configure_settings(service_settings)
     runtime = ProcessRuntime(service_settings)
+    runtime.model_runtime.platform = platform
     # 迁入模块（channel_service / usage_publisher / redis_cache）经进程 runtime 取连接
     infrastructure_redis.configure(runtime.redis)
 
@@ -92,6 +108,7 @@ def create_app(settings: ModelServiceSettings | None = None) -> FastAPI:
         acl_rules_key=service_settings.acl_rules_key_name,
         acl_rules_changed_channel=service_settings.acl_rules_changed_channel_name,
     )
+    direct_billing = None
     gateway_auth = None
     if model_auth_config.auth_mode == "gateway":
         try:
@@ -103,9 +120,12 @@ def create_app(settings: ModelServiceSettings | None = None) -> FastAPI:
             # build_middleware_stack() below re-raises through the middleware's
             # lazy fallback, so app construction still fails loudly.
             logger.exception("gateway auth handler unavailable")
+    elif model_auth_config.jwks_url:
+        direct_billing = DirectBillingAuth(model_auth_config)
 
     @asynccontextmanager
     async def lifespan(application: FastAPI) -> AsyncIterator[None]:
+        await references.activate(application.state.reference_host)
         from .services.channel_registry import run_channel_invalidation_listener
         from .services.usage_consumer import run_usage_consumer
 
@@ -122,29 +142,38 @@ def create_app(settings: ModelServiceSettings | None = None) -> FastAPI:
         _sync_seed_models(application.state.runtime, service_settings)
         # A failed refresh start degrades hot reload only; channel-1 auth keeps
         # the rules loaded so far, so startup must not be blocked by it.
+        if direct_billing is not None:
+            await direct_billing.acl.start()
         if gateway_auth is not None and hasattr(gateway_auth, "start"):
             try:
                 await gateway_auth.start()
             except Exception:
                 logger.exception("gateway auth refresh start failed")
+        # 预热 JWKS 缓存：重启后的进程首个请求不应依赖 identity 可用；
+        # 拉取失败不阻断启动，首个请求会重试并返回可重试的 503。
+        if gateway_auth is not None and hasattr(gateway_auth, "prefetch_jwks"):
+            await gateway_auth.prefetch_jwks()
         # 多副本渠道缓存失效广播：Redis 不可用时自行退避重连，不阻断启动与请求
         invalidation_listener = asyncio.create_task(run_channel_invalidation_listener())
         # 用量事件消费（承接 G5 前的宿主 beat）：同上自行退避重连
         usage_consumer = asyncio.create_task(
             run_usage_consumer(application.state.runtime.database.async_session)
         )
-        if grpc_server is not None:
-            await grpc_server.start()
+        tasks = [invalidation_listener, usage_consumer]
         try:
+            if grpc_server is not None:
+                await grpc_server.start()
             yield
         finally:
             # 先停常驻任务再关连接池：任务取消期间仍可能持有会话/连接
-            for task in (invalidation_listener, usage_consumer):
+            for task in reversed(tasks):
                 task.cancel()
                 with contextlib.suppress(asyncio.CancelledError):
                     await task
             if grpc_server is not None:
                 await grpc_server.stop(grace_s=service_settings.grpc_shutdown_grace_s)
+            if direct_billing is not None:
+                await direct_billing.acl.aclose()
             if gateway_auth is not None and hasattr(gateway_auth, "aclose"):
                 await gateway_auth.aclose()
             await application.state.runtime.aclose()
@@ -172,12 +201,30 @@ def create_app(settings: ModelServiceSettings | None = None) -> FastAPI:
     application.add_middleware(
         ModelAuthMiddleware,
         model_auth=model_auth_config,
+        direct_billing=direct_billing,
         gateway=gateway_auth,
     )
     # 语言解析最外层：401 等鉴权期响应也带正确 Content-Language（鉴权内部自取 lang 头）
     application.add_middleware(LanguageContextMiddleware)
+    reference_host = (
+        community.load(
+            "model", mode=service_settings.deployment_mode,
+            root=resolve_bootstrap_paths().repository_root,
+        )
+        if service_settings.is_community_direct
+        else None
+    )
+    install_model_references(
+        application, "model", lambda request: request.app.state.runtime.database.async_session(),
+        host=reference_host,
+    )
     application.include_router(internal_v1_router)
 
+    async def readiness() -> bool:
+        components = await check_components(application.state.runtime)
+        return all(component.status == "up" for component in components.values())
+
+    install_p0(application, service_name="model-service", readiness=readiness)
     register_error_handlers(application)
 
     # 栈默认首请求才构建；此处显式构建，让 gateway 模式的处理器装配失败

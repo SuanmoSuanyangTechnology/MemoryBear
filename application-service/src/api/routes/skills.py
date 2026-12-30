@@ -28,6 +28,8 @@ from fastapi import APIRouter, Depends, File, Form, Query, UploadFile
 from fastapi.responses import StreamingResponse
 from sqlalchemy.orm import Session
 
+from mem_permission.enforcement import require_tenant_action, require_tenant_read, require_tenant_tab
+
 from ...errors import BizCode, BusinessException
 from ...models.skill_model import Skill
 from ...quota.usage import ensure_skill_quota
@@ -55,11 +57,28 @@ DbSession = Annotated[Session, Depends(get_sync_db)]
 Caller = Annotated[Principal, Depends(get_principal)]
 CacheClient = Annotated[SyncRedis, Depends(get_sync_redis)]
 RuntimeDep = Annotated[ProcessRuntime, Depends(get_runtime)]
+_skill_read = require_tenant_tab("business.resources", "skill", resource_guard="resource_center_read")
 
 
-@router.get("", summary="技能列表", response_model=ApiResponse)
+def _selection_card(item: dict) -> dict:
+    fields = {"id", "name", "kind", "plugin_id", "package_id", "is_active", "is_usable", "call_name"}
+    card = {key: item[key] for key in fields if key in item}
+    if item.get("members") is not None:
+        card["members"] = [_selection_card(member) for member in item["members"]]
+    return card
+
+
+@router.get(
+    "",
+    summary="技能列表",
+    response_model=ApiResponse,
+)
 def list_skills(
         db: DbSession,
+        matched: Annotated[tuple, Depends(require_tenant_read(
+            ("business.resources", "skill", None), ("business.application", None, None),
+            resource_guard="resource_center_read",
+        ))],
         principal: Caller,
         search: str | None = Query(
             None,
@@ -99,11 +118,13 @@ def list_skills(
     # schema, so the detail contract stays byte-identical.
     items = [
         skill_schema.Skill.model_validate(card).model_dump(
-            exclude={"files", "skill_md"}
+            exclude={"files", "skill_md"},
         )
         for card in cards
     ]
-    if include_external_status:
+    if matched[0] == "business.application":
+        items = [_selection_card(item) for item in items]
+    elif include_external_status:
         apply_external_status(
             items,
             resource_type="skill_package",
@@ -115,7 +136,12 @@ def list_skills(
     return success(data=PageData(page=meta, items=items), msg="技能市场列表获取成功")
 
 
-@router.get("/statistics", summary="技能 Tab 数量统计", response_model=ApiResponse)
+@router.get(
+    "/statistics",
+    summary="技能 Tab 数量统计",
+    response_model=ApiResponse,
+    dependencies=[Depends(_skill_read)],
+)
 def get_skill_statistics(
         db: DbSession,
         principal: Caller,
@@ -136,7 +162,12 @@ def get_skill_statistics(
     return success(data=stats, msg="技能统计信息获取成功")
 
 
-@router.get("/{skill_id}", summary="获取技能详情", response_model=ApiResponse)
+@router.get(
+    "/{skill_id}",
+    summary="获取技能详情",
+    response_model=ApiResponse,
+    dependencies=[Depends(_skill_read)],
+)
 def get_skill(
         skill_id: UUID,
         db: DbSession,
@@ -166,7 +197,18 @@ def get_skill(
     return success(data=payload, msg="获取技能详情成功")
 
 
-@router.post("/packages/import", summary="导入标准技能包（zip / URL）", response_model=ApiResponse)
+@router.post(
+    "/packages/import",
+    summary="导入标准技能包（zip / URL）",
+    response_model=ApiResponse,
+    dependencies=[
+        Depends(
+            require_tenant_action(
+                "business.resources", "import", "skill", resource_guard="workspace_member"
+            )
+        )
+    ],
+)
 def import_skill_package(
         db: DbSession,
         principal: Caller,
@@ -250,7 +292,17 @@ def import_skill_package(
     return success(data=result, msg=msg)
 
 
-@router.get("/{skill_id}/export", summary="导出技能或整个插件为标准包 zip")
+@router.get(
+    "/{skill_id}/export",
+    summary="导出技能或整个插件为标准包 zip",
+    dependencies=[
+        Depends(
+            require_tenant_action(
+                "business.resources", "export", "skill", resource_guard="workspace_member"
+            )
+        )
+    ],
+)
 def export_skill_package(
         skill_id: UUID,
         db: DbSession,
@@ -268,7 +320,18 @@ def export_skill_package(
     )
 
 
-@router.delete("/{skill_id}", summary="删除技能", response_model=ApiResponse)
+@router.delete(
+    "/{skill_id}",
+    summary="删除技能",
+    response_model=ApiResponse,
+    dependencies=[
+        Depends(
+            require_tenant_action(
+                "business.resources", "delete", "skill", resource_guard="workspace_member"
+            )
+        )
+    ],
+)
 def delete_skill(
         skill_id: UUID,
         db: DbSession,

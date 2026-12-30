@@ -21,6 +21,7 @@ when the result does not already provide one.
 from __future__ import annotations
 
 from collections.abc import Callable
+from dataclasses import asdict
 from typing import Any
 
 from src.application.dto import (
@@ -36,14 +37,20 @@ from src.application.gds_topology import GdsTopologyResult, GdsTopologyScanRepor
 from src.application.interest.generate import InterestDistributionResult
 from src.application.jobs.health_ping import HealthReport
 from src.application.jobs.interest_prewarm import PrewarmJobResult
+from src.application.jobs.prediction_report import PdfResult
 from src.application.ports.admission.admission import DispatchReport, RecoverReport
 from src.application.ports.outbox.outbox import CleanupReport, ProjectionReport
+from src.application.ports.reembed import ReembedTaskResult
+from src.application.ports.write.graph import WriteGraphResult
 from src.application.profile_cache.generate import ProfileCacheResult
 from src.application.rag_profile.dto import RAGProfileResult
 from src.application.scene_community.dto import SceneCommunityResult, SceneCommunityScanReport
 from src.application.scene_summary.dto import SceneSummaryResult, SceneSummaryScanReport
+from src.application.shared.background import BackgroundDispatchReport, BackgroundWorkResult
 from src.application.working_memory.dto import ConversationDetailResult
+from src.application.workspace_statistics import SnapshotDispatchReport
 from src.application.write.fast.fast_write import FastWriteResult
+from src.application.write.rag.rag_job import RagWriteResult
 from src.extensions import extension_serializers, load_extensions
 
 
@@ -238,7 +245,47 @@ def _scene_summary_scan(report: SceneSummaryScanReport) -> dict[str, Any]:
     return dict(report.values)
 
 
+def _background_dispatch(report: BackgroundDispatchReport) -> dict[str, Any]:
+    return {
+        "status": "PARTIAL_FAILURE" if report.failed else "SUCCESS",
+        "candidates": report.candidates,
+        "dispatched": report.dispatched,
+        "skip_inflight": report.skip_inflight,
+        "failed": report.failed,
+    }
+
+
+def _background_work(result: BackgroundWorkResult) -> dict[str, Any]:
+    return {"status": result.status, **result.details}
+
+
+def _write_graph(result: WriteGraphResult) -> dict[str, Any]:
+    """The graph write's counters, plus the degradation a caller may surface.
+
+    Mirrors the API's task result shape (``status`` / ``extraction``) with the
+    same field names the profile side already reads from a fast write.
+    """
+
+    return {
+        "status": result.status,
+        "dialogue_id": result.dialogue_id,
+        "statement_count": result.statement_count,
+        "entity_count": result.entity_count,
+        "relationship_count": result.relationship_count,
+        "degraded_error": result.degraded_error,
+        **dict(result.detail),
+    }
+
+
+def _reembed_result(result: ReembedTaskResult) -> dict[str, Any]:
+    return dict(result.values)
+
+
 _SERIALIZERS: dict[type, Callable[[Any], dict[str, Any]]] = {
+    ReembedTaskResult: _reembed_result,
+    SnapshotDispatchReport: asdict,
+    BackgroundDispatchReport: _background_dispatch,
+    BackgroundWorkResult: _background_work,
     GdsTopologyScanReport: _gds_topology_scan,
     GdsTopologyResult: _gds_topology,
     RAGProfileResult: _rag_profile,
@@ -246,7 +293,10 @@ _SERIALIZERS: dict[type, Callable[[Any], dict[str, Any]]] = {
     ForgettingResult: _forgetting,
     ConversationDetailResult: _conversation_detail,
     FastWriteResult: lambda result: result.as_dict(),
+    RagWriteResult: lambda result: result.as_dict(),
+    WriteGraphResult: _write_graph,
     HealthReport: _health,
+    PdfResult: asdict,
     ScanReport: _scan,
     FanOutReport: _fan_out,
     ProfileCacheResult: _profile_cache,

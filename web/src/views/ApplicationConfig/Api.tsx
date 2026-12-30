@@ -1,9 +1,3 @@
-/*
- * @Author: ZhaoYing 
- * @Date: 2026-02-03 16:29:29 
- * @Last Modified by: ZhaoYing
- * @Last Modified time: 2026-10-30 16:49:43
- */
 import { type FC, useState, useRef, useEffect } from 'react';
 import clsx from 'clsx';
 import { useTranslation } from 'react-i18next';
@@ -17,6 +11,7 @@ import ApiKeyModal from './components/ApiKeyModal';
 import ApiKeyConfigModal from './components/ApiKeyConfigModal';
 import { getApiKeyList, getApiKeyStats, deleteApiKey } from '@/api/apiKey';
 import { maskApiKeys } from '@/utils/apiKeyReplacer'
+import { usePermission } from '@/hooks/usePermission'
 import RbCard from '@/components/RbCard/Card';
 import CodeMirrorEditor from '@/components/CodeMirrorEditor'
 
@@ -27,6 +22,7 @@ import CodeMirrorEditor from '@/components/CodeMirrorEditor'
  */
 const Api: FC<{ application: Application | null }> = ({ application }) => {
   const { t } = useTranslation();
+  const { hasAction } = usePermission();
   const activeMethods = ['POST'];
   const { message, modal } = App.useApp()
   const copyContent = window.location.origin + '/v1/app/chat'
@@ -130,7 +126,7 @@ const Api: FC<{ application: Application | null }> = ({ application }) => {
         <RbCard 
           title={() => (<Flex align="center">
             {t('application.endpointConfiguration')}
-            <span className="rb:text-[#5B6167] rb:text-[12px]">({t('application.endpointConfigurationSubTitle')})</span>
+            <span className="rb:text-gray-600 rb:text-[12px]">({t('application.endpointConfigurationSubTitle')})</span>
           </Flex>)}
           headerType="borderless"
           headerClassName="rb:min-h-13.5!"
@@ -139,14 +135,14 @@ const Api: FC<{ application: Application | null }> = ({ application }) => {
             {['GET', 'POST', 'PUT', 'DELETE'].map((method) => (
               <div key={method} className={clsx("rb:w-20 rb:h-7 rb:leading-7 rb:text-center rb:rounded-md rb:text-regular", {
                 'rb:bg-primary-600 rb:text-white': activeMethods.includes(method),
-                'rb:bg-white rb:border rb:border-[#EBEBEB] rb:text-[#212332]': !activeMethods.includes(method),
+                'rb:bg-white rb:border rb:border-gray-200 rb:text-gray-800': !activeMethods.includes(method),
               })}>
                 {method}
               </div>
             ))}
           </Space>
 
-          <Flex align="center" justify="space-between" className="rb:text-[#5B6167] rb:mt-4! rb:py-5! rb:px-4! rb:bg-white rb-border rb:rounded-lg rb:leading-5">
+          <Flex align="center" justify="space-between" className="rb:text-gray-600 rb:mt-4! rb:py-5! rb:px-4! rb:bg-white rb-border rb:rounded-lg rb:leading-5">
             {copyContent}
             
             <Button className="rb:px-2! rb:h-7! rb:group rb:-mt-1.75!" onClick={() => handleCopy(copyContent)}>
@@ -160,7 +156,7 @@ const Api: FC<{ application: Application | null }> = ({ application }) => {
           <div className="rb:font-medium rb:mt-4!">
             {t('application.body')}
           </div>
-          <Flex align="start" justify="space-between" className="rb:text-[#5B6167] rb:mt-3! rb:py-2! rb:px-4! rb:bg-white rb-border rb:rounded-lg rb:leading-5">
+          <Flex align="start" justify="space-between" className="rb:text-gray-600 rb:mt-3! rb:py-2! rb:px-4! rb:bg-white rb-border rb:rounded-lg rb:leading-5">
             <CodeMirrorEditor readOnly={true} value={t('application.bodyRequestExample')} />
 
             <Button className="rb:px-2! rb:h-7! rb:group" onClick={() => handleCopy(t('application.bodyRequestExample'))}>
@@ -175,10 +171,10 @@ const Api: FC<{ application: Application | null }> = ({ application }) => {
         <RbCard
           title={() => (<Flex align="center">
             {t('application.apiKeys')}
-            <span className="rb:text-[#5B6167] rb:text-[12px]">({t('application.apiKeySubTitle')})</span>
+            <span className="rb:text-gray-600 rb:text-[12px]">({t('application.apiKeySubTitle')})</span>
           </Flex>)}
           extra={
-            <Button className="rb:py-0! rb:px-2! rb:h-6!" onClick={handleAdd}>+ {t('application.addApiKey')}</Button>
+            hasAction('business.application:api:api_key_create') ? <Button className="rb:py-0! rb:px-2! rb:h-6!" onClick={handleAdd}>+ {t('application.addApiKey')}</Button> : null
           }
           headerType="borderless"
           headerClassName="rb:min-h-13.5!"
@@ -187,11 +183,11 @@ const Api: FC<{ application: Application | null }> = ({ application }) => {
           <Row className="rb:pl-1 rb:mb-4">
             <Col span={6}>
               <div className="rb:font-[MiSans-Bold] rb:font-bold rb:text-[20px] rb:leading-7">{apiKeyList.length}</div>
-              <div className="rb:mt-1 rb:text-[#5B6167] rb:text-[12px] rb:leading-4.5">{t('application.apiKeyTotal')}</div>
+              <div className="rb:mt-1 rb:text-gray-600 rb:text-[12px] rb:leading-4.5">{t('application.apiKeyTotal')}</div>
             </Col>
             <Col span={6}>
               <div className="rb:font-[MiSans-Bold] rb:font-bold rb:text-[20px] rb:leading-7">{totalRequests}</div>
-              <div className="rb:mt-1 rb:text-[#5B6167] rb:text-[12px] rb:leading-4.5">{t('application.apiKeyRequestTotal')}</div>
+              <div className="rb:mt-1 rb:text-gray-600 rb:text-[12px] rb:leading-4.5">{t('application.apiKeyRequestTotal')}</div>
             </Col>
           </Row>
           {/* API Key List */}
@@ -201,17 +197,17 @@ const Api: FC<{ application: Application | null }> = ({ application }) => {
                 <Flex align="center" justify="space-between">
                   <Flex vertical className="rb:max-w-[calc(100%-92px)]" gap={4}>
                     <div className="rb:text-ellipsis rb:overflow-hidden rb:whitespace-nowrap rb:flex-1 rb:leading-5 rb:font-medium">{item.name}</div>
-                    <div className="rb:text-[#5B6167] rb:leading-4.5">ID: {item.id}</div>
+                    <div className="rb:text-gray-600 rb:leading-4.5">ID: {item.id}</div>
                   </Flex>
                   <Space size={12}>
-                    <div 
+                    {hasAction('business.application:api:api_key_update') && <div 
                       className="rb:w-6 rb:h-6 rb:cursor-pointer rb:bg-[url('@/assets/images/editBorder.svg')] rb:hover:bg-[url('@/assets/images/editBg.svg')]" 
                       onClick={() => handleEdit(item)}
-                    ></div>
-                    <div 
+                    ></div>}
+                    {hasAction('business.application:api:api_key_delete') && <div 
                       className="rb:w-6 rb:h-6 rb:cursor-pointer rb:bg-[url('@/assets/images/deleteBorder.svg')] rb:hover:bg-[url('@/assets/images/deleteBg.svg')]" 
                       onClick={() => handleDelete(item)}
-                    ></div>
+                    ></div>}
                   </Space>
                 </Flex>
 
@@ -220,24 +216,24 @@ const Api: FC<{ application: Application | null }> = ({ application }) => {
                     <Row className="rb:px-4 rb:py-2">
                       <Col span={12}>
                         <div className="rb:font-[MiSans-Bold] rb:font-bold rb:text-[16px] rb:leading-5.5">{item.total_requests}</div>
-                        <div className="rb:mt-1 rb:text-[#5B6167] rb:text-[12px] rb:leading-4.5">{t('application.apiKeyRequestTotal')}</div>
+                        <div className="rb:mt-1 rb:text-gray-600 rb:text-[12px] rb:leading-4.5">{t('application.apiKeyRequestTotal')}</div>
                       </Col>
                       <Col span={12}>
                         <div className="rb:font-[MiSans-Bold] rb:font-bold rb:text-[16px] rb:leading-5.5">{item.rate_limit}</div>
-                        <div className="rb:mt-1 rb:text-[#5B6167] rb:text-[12px] rb:leading-4.5">{t('application.qpsLimit')}</div>
+                        <div className="rb:mt-1 rb:text-gray-600 rb:text-[12px] rb:leading-4.5">{t('application.qpsLimit')}</div>
                       </Col>
                     </Row>
                   </Col>
                   <Col span={16}>
-                    <Flex align="center" justify="space-between" className="rb:text-[#5B6167] rb:py-5! rb:px-4! rb:bg-white rb-border rb:rounded-lg rb:leading-5">
+                    <Flex align="center" justify="space-between" className="rb:text-gray-600 rb:py-5! rb:px-4! rb:bg-white rb-border rb:rounded-lg rb:leading-5">
                       {maskApiKeys(item.api_key)}
 
-                      <Button className="rb:px-2! rb:h-7! rb:group rb:-mt-1.75!" onClick={() => handleCopy(item.api_key)}>
+                      {hasAction('business.application:api:api_key_copy') && <Button className="rb:px-2! rb:h-7! rb:group rb:-mt-1.75!" onClick={() => handleCopy(item.api_key)}>
                         <div
                           className="rb:w-4 rb:h-4 rb:cursor-pointer rb:bg-cover rb:bg-[url('@/assets/images/copy.svg')] rb:group-hover:bg-[url('@/assets/images/copy_active.svg')]"
                         ></div>
                         {t('common.copy')}
-                      </Button>
+                      </Button>}
                     </Flex>
                   </Col>
                 </Row>

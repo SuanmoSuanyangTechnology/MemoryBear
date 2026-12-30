@@ -565,6 +565,7 @@ def sync_evidence_graph_document(
     knowledge_id: str,
     document_id: str,
     document_deleted: bool = False,
+    source_batch_id: str | None = None,
 ) -> dict[str, Any]:
     with _observe_graph_task(
         self,
@@ -583,6 +584,7 @@ def sync_evidence_graph_document(
                 knowledge_id,
                 document_id,
                 document_deleted=document_deleted,
+                source_batch_id=source_batch_id,
                 on_lock_wait=_lock_wait_callback(run),
                 on_stage=_graph_stage_callback(run),
             ),

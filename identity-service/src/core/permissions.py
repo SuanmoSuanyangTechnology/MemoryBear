@@ -1,11 +1,10 @@
 """Permission models and policy chain for the management plane (sync).
 
 Minimal port of ``core/api/app/core/permissions``: only the default chain
-(Superuser → Owner → SelfAccess → Tenant) the migrated users routes exercise.
-``RoleBasedPolicy`` / ``WorkspaceMemberPolicy`` / ``SameTenantSuperuserPolicy``
-are intentionally omitted: workspace member authorization lives in
-``src.core.deps`` and no migrated route needs the others. Restoring them later
-is an append-only change.
+(SameTenantSuperuser → Owner → SelfAccess → Tenant) the migrated users routes exercise.
+``RoleBasedPolicy`` / ``WorkspaceMemberPolicy`` are intentionally omitted from
+this management-plane mirror. Tenant-scoped superuser authorization remains in
+the local chain because user management is tenant-bound.
 """
 
 from __future__ import annotations
@@ -106,13 +105,11 @@ class SuperuserPolicy(PermissionPolicy):
 
 
 class OwnerPolicy(PermissionPolicy):
-    """Resource owners can perform any action on their own resources.
-
-    A user owns themselves (``Resource.from_user``), so the host chain lets any
-    user deactivate their own account. Kept for wire parity.
-    """
+    """Users and workspaces use dedicated policies instead of ownership."""
 
     def can_perform(self, subject: Subject, action: Action, resource: Resource) -> bool:
+        if resource.type in (ResourceType.USER, ResourceType.WORKSPACE):
+            return False
         return subject.id == resource.owner_id
 
 
@@ -142,18 +139,45 @@ class SelfAccessPolicy(PermissionPolicy):
         return subject.id == resource.id and action in self.allowed_actions
 
 
+class SameTenantSuperuserPolicy(PermissionPolicy):
+    """Superusers can act only on resources in their own tenant."""
+
+    def can_perform(self, subject: Subject, action: Action, resource: Resource) -> bool:
+        return (
+            subject.is_superuser
+            and subject.tenant_id == resource.tenant_id
+        )
+
+
 class PermissionService:
     """Policy chain: any policy granting access wins (OR logic)."""
 
     def __init__(self) -> None:
         self.policies: list[PermissionPolicy] = [
-            SuperuserPolicy(),
+            SameTenantSuperuserPolicy(),
             OwnerPolicy(),
             SelfAccessPolicy(),
             TenantPolicy(),
         ]
 
     def can_perform(self, subject: Subject, action: Action, resource: Resource) -> bool:
+        if (
+            not subject.tenant_id
+            or not resource.tenant_id
+            or subject.tenant_id != resource.tenant_id
+        ):
+            logger.warning(
+                "permission tenant mismatch: subject_id=%s action=%s "
+                "resource_type=%s resource_id=%s subject_tenant=%s resource_tenant=%s",
+                subject.id,
+                action.value,
+                resource.type.value,
+                resource.id,
+                subject.tenant_id,
+                resource.tenant_id,
+            )
+            return False
+
         for policy in self.policies:
             try:
                 if policy.can_perform(subject, action, resource):

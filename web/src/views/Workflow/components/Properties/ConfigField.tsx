@@ -24,6 +24,7 @@ import ToolList from './ToolList'
 import MetadataFilter from './MetadataFilter'
 import BasicField from './BasicField'
 import { useProperties } from './PropertiesContext'
+import { useUser } from '@/store/user'
 
 interface ConfigFieldProps {
   /** Configuration key */
@@ -37,9 +38,12 @@ interface ConfigFieldProps {
  */
 const ConfigField: FC<ConfigFieldProps> = ({ configKey: key }) => {
   const { t } = useTranslation()
+  const { storageType } = useUser()
+  const isNeo4j = storageType === 'neo4j'
   const {
     configs,
     values,
+    qaMode, setQaMode, form,
     selectedNode,
     graphRef,
     appType,
@@ -51,6 +55,18 @@ const ConfigField: FC<ConfigFieldProps> = ({ configKey: key }) => {
   } = useProperties()
 
   const config = configs[key] || {}
+  const retrieval = selectedNode?.data?.type === 'knowledge-retrieval'
+  const mode = form.getFieldValue('metadata_filter_mode')
+  const incompatible = retrieval && (!!form.getFieldValue('image_query') || (!!mode && mode !== 'disabled'))
+  if (retrieval && qaMode && !incompatible && (key === 'image_query' || config.type === 'metadata')) {
+    return config.type === 'metadata'
+      ? <span className="rb:text-xs rb:text-gray-600">{t('knowledgeBase.qaLibrary.textOnly')}</span>
+      : null
+  }
+
+  if (config.type === 'activeMemoryConfig' && !isNeo4j) {
+    return null
+  }
 
   if (config.dependsOn && (values as any)?.[config.dependsOn as string] !== config.dependsOnValue) {
     return null
@@ -166,7 +182,8 @@ const ConfigField: FC<ConfigFieldProps> = ({ configKey: key }) => {
         key={key}
         name={key}
       >
-        <Knowledge variant="workflow" required={config.required} />
+        <Knowledge variant="workflow" required={config.required} blockQa={incompatible}
+          onQaModeChange={retrieval ? setQaMode : undefined} />
       </Form.Item>
     )
   }

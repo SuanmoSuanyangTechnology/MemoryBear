@@ -9,19 +9,32 @@ models（只读模型）/ repositories（DB 访问）；config/db/redis/keys 为
 """
 import asyncio
 import logging
+from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
+from pathlib import Path
 
 from fastapi import FastAPI
 from observability_core.logging import setup_logging
 from observability_core.middleware import TraceIdMiddleware
+from observability_core.p0 import install_p0
+from sqlalchemy import text
 from observability_core.request_logging import RequestLoggingMiddleware
+from redbear_model.bindings import client as references
+from redbear_model.bindings import community
+from redbear_model.bindings.api import install as install_model_references
 
 from src import db
 from src import redis as iredis
 from src.config import settings
+from src.permission_runtime import bootstrap_permission_catalog, configure_permission_runtime
+
+# 权限装配必须先于任何路由模块 import：路由装饰期就要拿到身份与数据库依赖。
+configure_permission_runtime()
+
 from src.controllers import (
     acl,
     api_key_verify,
+    billing_token,
     jwks,
     sso_provisioning,
     tenant_admins,
@@ -41,6 +54,7 @@ from src.services import (
     schema_check,
     workspace_switch_recovery,
 )
+from src.permission_runtime import validate_route_declarations
 from src.services.enterprise import register_identity_plugins
 
 logger = logging.getLogger(__name__)
@@ -51,9 +65,21 @@ SensitiveDataFilter.configure(settings)
 
 
 @asynccontextmanager
-async def lifespan(app: FastAPI):
+async def lifespan(app: FastAPI) -> AsyncIterator[None]:
+    await references.activate(app.state.reference_host)
     await db.init_db()
     db.init_sync_db()
+    # 本服务是权限表建表+播种的单一 owner：create_all 只补缺失六表，
+    # 按包内 base.json 幂等播种；已部署企业库全部跳过，运营授权不覆盖。
+    bootstrap_permission_catalog()
+    # 权限声明对账：Provider 要查库对目录，必须在同步引擎就绪后
+    # 拿真实 Session 跑（import 期没有库连接）；有问题拒绝启动，不留到线上 403。
+    with db.get_db_context() as permission_db:
+        _permission_problems = validate_route_declarations(app, permission_db)
+    if _permission_problems:
+        raise RuntimeError(
+            "权限声明对账失败，拒绝启动：\n" + "\n".join(_permission_problems)
+        )
     # 只读表契约校验（受控复制保障）：core 改列名/删列时启动即 fail-fast
     async with db.get_async_db_context() as session:
         await schema_check.assert_readonly_schema(session)
@@ -91,6 +117,7 @@ async def lifespan(app: FastAPI):
 
 setup_logging(
     service_name="identity-service",
+    otel=True,
     level=settings.LOG_LEVEL,
     log_format=settings.LOG_FORMAT,
 )
@@ -104,7 +131,12 @@ register_identity_plugins()
 app.add_middleware(RequestLoggingMiddleware, service_name="identity-service")
 app.add_middleware(TraceIdMiddleware)
 app.add_middleware(LanguageContextMiddleware)
+install_model_references(
+    app, "identity", lambda _: db.get_async_db_context(),
+    host=community.load("identity", root=Path(__file__).resolve().parent.parent.parent),
+)
 app.include_router(jwks.router)
+app.include_router(billing_token.router)
 app.include_router(user_snapshot.router)
 app.include_router(api_key_verify.router)
 app.include_router(acl.router)
@@ -113,8 +145,27 @@ app.include_router(sso_provisioning.router)
 app.include_router(api_router, prefix="/api")
 register_error_handlers(app)
 
+# 权限声明对账在 lifespan 里执行（见上）：企业形态要查库，import 期没有连接。
+
 
 @app.get("/healthz")
 async def healthz():
     # K8s probe：不依赖 Redis/DB，外部依赖故障不影响 liveness 判定
     return {"status": "ok"}
+
+
+async def _ready() -> bool:
+    if db.engine is None or iredis.redis is None:
+        return False
+
+    async def database() -> bool:
+        async with db.engine.connect() as conn:
+            return await conn.scalar(text("SELECT 1")) == 1
+
+    async with asyncio.TaskGroup() as checks:
+        postgres = checks.create_task(database())
+        cache = checks.create_task(iredis.redis.ping())
+    return postgres.result() and bool(cache.result())
+
+
+install_p0(app, service_name="identity-service", readiness=_ready)

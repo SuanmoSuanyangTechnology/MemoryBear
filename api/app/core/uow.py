@@ -23,7 +23,7 @@ from app.repositories.user_repository import UserRepository
 from app.repositories.workspace_repository import WorkspaceRepository
 from app.repositories.workspace_invite_repository import WorkspaceInviteRepository
 from app.repositories.tenant_repository import TenantRepository
-from app.repositories.model_repository import ModelConfigRepository, ModelApiKeyRepository
+from app.repositories.model_repository import ModelConfigRepository
 from app.core.logging_config import get_logger
 
 logger = get_logger(__name__)
@@ -40,7 +40,6 @@ class IUnitOfWork(ABC):
     workspace_invites: WorkspaceInviteRepository
     tenants: TenantRepository
     model_configs: ModelConfigRepository
-    model_api_keys: ModelApiKeyRepository
     
     @abstractmethod
     def __enter__(self):
@@ -134,10 +133,9 @@ class SqlAlchemyUnitOfWork(IUnitOfWork):
         self.workspace_invites = WorkspaceInviteRepository(self._session)
         self.tenants = TenantRepository(self._session)
         
-        # Note: ModelConfigRepository and ModelApiKeyRepository use static methods
+        # Note: ModelConfigRepository uses static methods
         # They don't need session in constructor, but we provide access to the session
         self.model_configs = ModelConfigRepository
-        self.model_api_keys = ModelApiKeyRepository
         self.session = self._session  # Provide direct access to session for static method repositories
         
         return self

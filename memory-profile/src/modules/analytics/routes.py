@@ -24,11 +24,15 @@ from src.modules.analytics.schemas import (
     MemoryTypeStatistic,
     UserSummaryData,
 )
+from src.permission_runtime import require_tenant_menu
 from src.schemas.scene_community_graph import SCENE_GRAPH_ERROR_RESPONSES, GraphResponse
 from src.schemas.workspace import WorkspaceStatistics
 
 router = APIRouter(prefix="/memory/analytics", tags=["Profile Analytics"])
 Context = Annotated[MemoryPrincipal, Depends(require_memory_context)]
+_USER_MEMORY = Depends(
+    require_tenant_menu("business.user_memory", resource_guard="current_workspace")
+)
 #: The legacy end-user profile is JWT-only, so it is not part of the API-key
 #: contract and keeps the loose envelope.
 ObjectApiResponse = ApiResponse[dict[str, Any]]
@@ -39,7 +43,9 @@ def _handler(request: Request) -> AnalyticsHandler:
     return AnalyticsHandler(request.app.state.runtime)
 
 
-@router.get("/memory_insight", response_model=ApiResponse[MemoryInsightData])
+@router.get(
+    "/memory_insight", response_model=ApiResponse[MemoryInsightData], dependencies=[_USER_MEMORY]
+)
 @external_api
 @check_memory_privacy
 async def memory_insight(
@@ -52,7 +58,9 @@ async def memory_insight(
     )
 
 
-@router.get("/user_summary", response_model=ApiResponse[UserSummaryData])
+@router.get(
+    "/user_summary", response_model=ApiResponse[UserSummaryData], dependencies=[_USER_MEMORY]
+)
 @external_api
 @check_memory_privacy
 async def user_summary(
@@ -63,7 +71,11 @@ async def user_summary(
     return await _handler(request).user_summary(context, end_user_id, get_request_language(request))
 
 
-@router.get("/node_statistics", response_model=ApiResponse[list[MemoryTypeStatistic]])
+@router.get(
+    "/node_statistics",
+    response_model=ApiResponse[list[MemoryTypeStatistic]],
+    dependencies=[_USER_MEMORY],
+)
 @external_api
 @check_memory_privacy
 async def node_statistics(
@@ -76,7 +88,11 @@ async def node_statistics(
     )
 
 
-@router.get("/workspace_statistics", response_model=ApiResponse[WorkspaceStatistics])
+@router.get(
+    "/workspace_statistics",
+    response_model=ApiResponse[WorkspaceStatistics],
+    dependencies=[_USER_MEMORY],
+)
 @external_api
 async def workspace_statistics(
         request: Request, context: Context
@@ -84,7 +100,9 @@ async def workspace_statistics(
     return await _handler(request).workspace_statistics(context, get_request_language(request))
 
 
-@router.get("/graph_data", response_model=ApiResponse[GraphDataResponse])
+@router.get(
+    "/graph_data", response_model=ApiResponse[GraphDataResponse], dependencies=[_USER_MEMORY]
+)
 @external_api
 @check_memory_privacy(resolve_merged=True)
 async def graph_data(
@@ -109,7 +127,11 @@ async def graph_data(
     )
 
 
-@router.get("/community_graph", response_model=ApiResponse[CommunityGraphResponse])
+@router.get(
+    "/community_graph",
+    response_model=ApiResponse[CommunityGraphResponse],
+    dependencies=[_USER_MEMORY],
+)
 @external_api
 async def community_graph(
         request: Request,
@@ -126,6 +148,7 @@ async def community_graph(
     response_model=GraphResponse,
     responses=SCENE_GRAPH_ERROR_RESPONSES,
     summary="Scene community graph",
+    dependencies=[_USER_MEMORY],
 )
 @external_api
 async def scene_community_graph(
@@ -138,7 +161,9 @@ async def scene_community_graph(
     return await _handler(request).scene_community_graph(context, end_user_id)
 
 
-@router.get("/user_profile", response_model=ObjectApiResponse)
+@router.get(
+    "/user_profile", response_model=ObjectApiResponse, dependencies=[_USER_MEMORY]
+)
 @check_memory_privacy(resolve_merged=True)
 async def user_profile(
         request: Request,
@@ -152,7 +177,11 @@ async def user_profile(
     )
 
 
-@router.get("/interest_distribution", response_model=ApiResponse[list[InterestItem]])
+@router.get(
+    "/interest_distribution",
+    response_model=ApiResponse[list[InterestItem]],
+    dependencies=[_USER_MEMORY],
+)
 @external_api
 @check_memory_privacy
 async def interest_distribution(

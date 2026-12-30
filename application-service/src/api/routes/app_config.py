@@ -33,8 +33,12 @@ import logging
 from typing import Annotated, Any, Literal
 from uuid import UUID
 
-from fastapi import APIRouter, Body, Depends, Query
+from fastapi import APIRouter, Body, Depends, Query, Request
+from fastapi.exceptions import RequestValidationError
+from pydantic import ValidationError
 from sqlalchemy.orm import Session
+
+from mem_permission.enforcement import require_tenant_action, require_tenant_tab
 
 from ...errors import BizCode, BusinessException
 from ...guards.workspace_access import require_workspace_access
@@ -102,6 +106,13 @@ def _require_type(app, requested: str) -> None:
     "/{app_id}/app-config",
     summary="获取应用配置（按 type 分派）",
     response_model=ApiResponse,
+    dependencies=[
+        Depends(
+            require_tenant_tab(
+                "business.application", "orchestration", resource_guard="application"
+            )
+        )
+    ],
 )
 def get_app_config(
     app_id: UUID,
@@ -127,10 +138,10 @@ def get_app_config(
         config = MultiAgentService(db).get_multi_agent_configs(app_id)
         if not config:
             return success(
-                data=default_multi_agent_config(app_id),
+                data={**default_multi_agent_config(app_id), "config_version": app.config_version},
                 msg="该应用暂无配置，返回默认模板",
             )
-        return success(data=config)
+        return success(data={**config, "config_version": app.config_version})
 
     if type == AppType.AGENT:
         cfg = service.get_agent_config(app_id=app_id, workspace_id=workspace_id)
@@ -141,24 +152,52 @@ def get_app_config(
 
 
 @router.put(
+    "/{app_id}/app-config/versioned",
+    summary="按应用版本更新配置（按 type 分派）",
+    response_model=ApiResponse,
+    responses={409: {"description": "应用版本冲突 (40901)"}},
+    dependencies=[Depends(require_tenant_action(
+        "business.application", "save_config", "orchestration", resource_guard="application_write",
+    ))],
+    openapi_extra={"requestBody": {"content": {"application/json": {"schema": {"anyOf": [
+        {"$ref": "#/components/schemas/VersionedAgentConfigUpdate"},
+        {"$ref": "#/components/schemas/VersionedWorkflowConfigUpdate"},
+        {"$ref": "#/components/schemas/VersionedMultiAgentConfigUpdate"},
+    ]}}}}},
+)
+def update_app_config_versioned(
+    app_id: UUID, workspace_id: WorkspaceId, db: DbSession, cache: CacheClient,
+    type: ConfigTypeQuery, payload: ConfigPayload,
+):
+    try:
+        expected = app_schema.AppVersion.model_validate(payload).config_version
+    except ValidationError as exc:
+        raise RequestValidationError(exc.errors(include_input=False)) from exc
+    return _save_config(app_id, workspace_id, db, cache, type, payload, expected)
+
+
+@router.put(
     "/{app_id}/app-config",
     summary="更新应用配置（按 type 分派）",
     response_model=ApiResponse,
-    openapi_extra={
-        "requestBody": {
-            "content": {
-                "application/json": {
-                    "schema": {
-                        "anyOf": [
-                            {"$ref": "#/components/schemas/AgentConfigUpdate"},
-                            {"$ref": "#/components/schemas/WorkflowConfigUpdate"},
-                            {"$ref": "#/components/schemas/MultiAgentConfigUpdate"},
-                        ]
-                    }
-                }
-            }
-        }
-    },
+    dependencies=[
+        Depends(
+            require_tenant_action(
+                "business.application",
+                "save_config",
+                "orchestration",
+                resource_guard="application_write",
+            )
+        )
+    ],
+    # The JWT request schemas require a version and cannot describe this
+    # legacy endpoint. Keep the type-specific request schemas inline.
+    openapi_extra={"requestBody": {"content": {"application/json": {"schema": {"anyOf": [
+        {"type": "object", "properties": model.model_json_schema(
+            ref_template="#/components/schemas/{model}"
+        )["properties"]}
+        for model in (app_schema.AgentConfigUpdate, workflow_schema.WorkflowConfigUpdate, MultiAgentConfigUpdate)
+    ]}}}}},
 )
 def update_app_config(
     app_id: UUID,
@@ -167,7 +206,17 @@ def update_app_config(
     cache: CacheClient,
     type: ConfigTypeQuery,
     payload: ConfigPayload,
+    request: Request,
 ):
+    """Legacy API-key clients do not have to send a version."""
+    # Gateway /api and /v1 aliases share this same internal path. Never give
+    # a console request the legacy exception by choosing a different URL.
+    if not getattr(request.state, "is_api_key", False):
+        return update_app_config_versioned(app_id, workspace_id, db, cache, type, payload)
+    return _save_config(app_id, workspace_id, db, cache, type, payload, None)
+
+
+def _save_config(app_id, workspace_id, db, cache, type, payload, expected_version):
     """Whole-replacement config write, dispatched by the declared type.
 
     The body arrives as a raw mapping because the schema depends on ``type``;
@@ -183,7 +232,7 @@ def update_app_config(
     if type == AppType.MULTI_AGENT:
         data = MultiAgentConfigUpdate.model_validate(payload)
         multi_agent_service = MultiAgentService(db)
-        updated = multi_agent_service.update_config(app_id, data)
+        updated = multi_agent_service.update_config(app_id, data, expected_version=expected_version)
         config = MultiAgentConfigSchema.model_validate(updated)
         config.sub_agents = multi_agent_service.describe_sub_agents(config.sub_agents)
         return success(
@@ -193,7 +242,9 @@ def update_app_config(
 
     if type == AppType.AGENT:
         data = app_schema.AgentConfigUpdate.model_validate(payload)
-        cfg = service.update_agent_config(app_id=app_id, data=data, workspace_id=workspace_id)
+        cfg = service.update_agent_config(
+            app_id=app_id, data=data, workspace_id=workspace_id, expected_version=expected_version,
+        )
         return success(
             data=app_schema.AgentConfig.model_validate(enrich_agent_config(cfg)),
             msg="更新 Agent 配置成功",
@@ -210,7 +261,8 @@ def update_app_config(
         for var_def, resolved_def in zip(data.variables, resolved, strict=True):
             var_def.default = resolved_def.get("default", var_def.default)
     cfg = service.update_workflow_config(
-        app_id=app_id, data=data, workspace_id=workspace_id, redis_client=cache
+        app_id=app_id, data=data, workspace_id=workspace_id, redis_client=cache,
+        expected_version=expected_version,
     )
     return success(
         data=workflow_schema.WorkflowConfig.model_validate(cfg),

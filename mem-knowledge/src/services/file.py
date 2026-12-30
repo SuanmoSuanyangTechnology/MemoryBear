@@ -16,6 +16,8 @@ from hashlib import sha256
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal, cast
 
+from error_core.codes import BizCode
+from mem_storage import UnsafeStorageKey
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -25,29 +27,26 @@ from ..api.schemas.file import File as FileSchema
 from ..api.schemas.file import FileCreate, FileUpdate
 from ..errors import KnowledgeError
 from ..models.owned import (
-    FILE_ROLE_DERIVED_IMAGE,
     FILE_ROLE_SOURCE,
     Document,
     File,
     Knowledge,
     UploadFingerprint,
 )
-from ..parser_configuration import DocumentConfiguration, Scope, to_legacy
-from ..parser_configuration.fields import fields_for
+from ..parser_configuration import DocumentConfiguration, to_legacy
 from ..parser_configuration.legacy import (
     document_configuration_from_legacy,
-    validate_document_chunk_mode,
 )
 from ..rag.knowledge_graph import GraphPipelineConfigError
 from ..rag.parser_config import normalize_document_parser_config
 from ..repositories import document as document_repository
 from ..repositories import file as file_repository
 from ..repositories.parser_configuration import (
-    AsyncParserConfigurationRepository,
     document_configuration,
     knowledge_configuration,
 )
 from . import knowledge as knowledge_service
+from .chunk_policy import inherited_configuration, validate_document_chunk_mode
 from .folder_hierarchy import validate_file_hierarchy
 from .knowledge_file_storage import KnowledgeFileStorage, generate_kb_file_key
 from .legacy_projection import document_to_data as document_to_data
@@ -95,7 +94,8 @@ class UploadPlan:
     parser_id: str
     configuration: DocumentConfiguration
     digest: str | None = None
-    enforce_chunk_mode: bool = False
+    chunk_policy_pending: bool = False
+    defer_qa: bool = False
 
     @property
     def parser_config(self) -> dict[str, Any]:
@@ -136,6 +136,8 @@ class UploadSaveResult:
 
     def unwrap(self) -> UploadOutcome:
         """Adapt back to the legacy result or original exception type."""
+        if isinstance(self.error, UnsafeStorageKey):
+            raise KnowledgeError.from_code("KB_VALIDATION_ERROR", response_code=BizCode.INVALID_PARAMETER)
         if self.error is not None:
             raise self.error
         assert self.outcome is not None
@@ -149,14 +151,6 @@ class StoredFileSnapshot:
     file_key: str
     file_name: str
     file_ext: str
-
-
-@dataclass(frozen=True)
-class FileDeletionPlan:
-    file_ids: tuple[uuid.UUID, ...]
-    storage_keys: tuple[str, ...]
-    derived_file_ids: tuple[uuid.UUID, ...]
-    derived_storage_keys: tuple[str, ...]
 
 
 def _not_found(code: str = "KB_FILE_NOT_FOUND") -> KnowledgeError:
@@ -208,7 +202,7 @@ async def get_document_file_snapshot(
             File.file_key,
         )
         .outerjoin(File, File.id == Document.file_id)
-        .where(Document.id == document_id)
+        .where(Document.id == document_id, Document.chunks_delete_requested_at.is_(None))
     )
     if workspace_id is not None:
         stmt = stmt.join(Knowledge, Knowledge.id == Document.kb_id).where(
@@ -249,6 +243,7 @@ async def list_files(
     desc: bool,
     keywords: str | None,
     file_ext: str | None = None,
+    include_has_children: bool = False,
 ) -> tuple[int, list[dict[str, Any]]]:
     if await knowledge_service.get_knowledge(db, kb_id, principal) is None:
         raise KnowledgeError.from_code("KB_KNOWLEDGE_NOT_FOUND")
@@ -268,7 +263,19 @@ async def list_files(
         orderby,
         desc,
     )
-    return total, [file_to_data(file) for file in files]
+    items = [file_to_data(file) for file in files]
+    if include_has_children and files:
+        # 目录树只展示直接子目录，普通文件和派生资源不参与展开判断。
+        stmt = select(File.parent_id).distinct().where(
+            File.kb_id == kb_id,
+            File.file_role == FILE_ROLE_SOURCE,
+            File.file_ext == "folder",
+            File.parent_id.in_([file.id for file in files]),
+        )
+        parents = set(await db.scalars(stmt))
+        for file, item in zip(files, items, strict=True):
+            item["has_children"] = file.id in parents
+    return total, items
 
 
 async def create_folder(
@@ -306,8 +313,8 @@ async def create_folder(
     )
 
 
-def _document_parser_config(knowledge: Knowledge, *, inherit: bool) -> dict[str, Any]:
-    config = {
+def _document_parser_config() -> dict[str, Any]:
+    return {
         "layout_recognize": "plain",
         "chunk_token_num": 128,
         "delimiter": "\n",
@@ -315,9 +322,6 @@ def _document_parser_config(knowledge: Knowledge, *, inherit: bool) -> dict[str,
         "auto_questions": 0,
         "html4excel": "false",
     }
-    if inherit:
-        config.update(to_legacy(knowledge_configuration(knowledge)))
-    return config
 
 
 async def upload_content(
@@ -335,6 +339,7 @@ async def upload_content(
     parser_id: str = "naive",
     parser_config: dict[str, Any] | None = None,
     record_fingerprint: bool = False,
+    defer_qa: bool = False,
 ) -> UploadPlan:
     """Validate an upload and return a scalar plan without writing rows."""
 
@@ -342,17 +347,23 @@ async def upload_content(
     knowledge = await knowledge_service.get_knowledge(db, kb_id, principal)
     if knowledge is None:
         raise KnowledgeError.from_code("KB_KNOWLEDGE_NOT_FOUND")
-    try:
-        normalized_parser_config = normalize_document_parser_config(
-            parser_config
-            if parser_config is not None
-            else _document_parser_config(knowledge, inherit=inherit_parser_config)
+    current_knowledge = knowledge_configuration(knowledge)
+    pending = False
+    if parser_config is None:
+        parser_config = _document_parser_config()
+        preset = await inherited_configuration(
+            db, kb_id, current_knowledge, for_placeholder=True,
         )
+        # 存量文档已确定分组时，上传直接继承，只有真正未选组的文件才是占位。
+        pending = preset.chunk_method is None
+        if inherit_parser_config or preset.chunk_method == "parent_child":
+            parser_config.update(to_legacy(preset))
+    try:
+        normalized_parser_config = normalize_document_parser_config(parser_config)
     except (ValueError, GraphPipelineConfigError) as exc:
         raise KnowledgeError.from_code("KB_DOCUMENT_PARSER_CONFIG_INVALID") from exc
-    current_knowledge = knowledge_configuration(knowledge)
     configuration = document_configuration_from_legacy(normalized_parser_config, current_knowledge)
-    validate_document_chunk_mode(current_knowledge, configuration)
+    await validate_document_chunk_mode(db, knowledge.id, current_knowledge, configuration)
     await require_parent_folder(db, kb_id, parent_id, principal)
     file_id = uuid.uuid4()
     digest = (await to_thread(sha256, content)).hexdigest() if record_fingerprint else None
@@ -368,6 +379,8 @@ async def upload_content(
         parser_id=parser_id,
         configuration=configuration,
         digest=digest,
+        chunk_policy_pending=pending,
+        defer_qa=defer_qa,
     )
 
 
@@ -376,6 +389,7 @@ async def persist_uploaded_content(
     plan: UploadPlan,
     principal: Principal,
     *,
+    runtime: ProcessRuntime | None = None,
     commit: bool = True,
     save_result: UploadSaveResult | None = None,
 ) -> UploadOutcome:
@@ -384,26 +398,13 @@ async def persist_uploaded_content(
     save_result = save_result or UploadSaveResult(plan.file_id, plan.file_key, object_saved=True)
     if plan.created_by != principal.actor_id:
         raise KnowledgeError.from_code("KB_KNOWLEDGE_NOT_FOUND")
-    if await knowledge_service.get_knowledge(db, plan.kb_id, principal) is None:
+    knowledge = await knowledge_service.get_knowledge(db, plan.kb_id, principal)
+    if knowledge is None:
         raise KnowledgeError.from_code("KB_KNOWLEDGE_NOT_FOUND")
     await require_parent_folder(db, plan.kb_id, plan.parent_id, principal)
     try:
-        # Serialize uploads with knowledge/document updates before saving any rows.
-        knowledge = (await db.execute(
-            select(Knowledge).where(Knowledge.id == plan.kb_id)
-            .with_for_update().execution_options(populate_existing=True)
-        )).scalar_one()
         current = knowledge_configuration(knowledge)
-        validate_document_chunk_mode(current, plan.configuration)
-        if plan.enforce_chunk_mode and current.chunk_method is None:
-            defaults = {
-                spec.column: deepcopy(getattr(plan.configuration, spec.column))
-                for spec in fields_for(Scope.KNOWLEDGE)
-                if spec.scope == Scope.COMMON
-            }
-            await AsyncParserConfigurationRepository(db).write_knowledge(
-                knowledge, lambda _: current.model_copy(update=defaults),
-            )
+        await validate_document_chunk_mode(db, plan.kb_id, current, plan.configuration)
         db_file = await file_repository.add_file_async(
             db,
             FileCreate(
@@ -431,6 +432,8 @@ async def persist_uploaded_content(
                 parser_config=deepcopy(plan.parser_config),
             ),
             configuration=plan.configuration,
+            defer_qa=plan.defer_qa,
+            chunk_policy_pending=plan.chunk_policy_pending and current.chunk_method is None,
         )
         save_result.document_id = cast(uuid.UUID, document.id)
         if plan.digest is not None:
@@ -466,7 +469,9 @@ async def save_upload_result(
         await storage.upload(plan.file_key, content, content_type)
         result.object_saved = True
         async with runtime.database.async_session() as db:
-            await persist_uploaded_content(db, plan, principal, save_result=result)
+            await persist_uploaded_content(
+                db, plan, principal, runtime=runtime, save_result=result,
+            )
     except Exception as exc:
         result.error = exc
     return result
@@ -480,9 +485,9 @@ async def save_upload(
     content: bytes,
     content_type: str | None,
 ) -> UploadOutcome:
-    """Keep ordinary/text/QA upload compensation, including uncertain commits."""
+    """保留自定义文本上传的存储补偿行为。"""
     result = await save_upload_result(runtime, storage, plan, principal, content, content_type)
-    if result.error is not None and result.object_saved and not result.committed:
+    if result.error is not None and result.state == "not_committed":
         await compensate_storage_upload(storage, plan.file_key)
     return result.unwrap()
 
@@ -510,76 +515,6 @@ def stored_file_snapshot(file: Any) -> StoredFileSnapshot:
     )
 
 
-async def prepare_file_deletion(
-    db: AsyncSession,
-    file_id: uuid.UUID,
-    principal: Principal,
-) -> FileDeletionPlan:
-    target = await get_file(db, file_id, principal)
-    if target is None:
-        raise KnowledgeError.from_code("KB_FILE_NOT_FOUND")
-    files = [target]
-    if target.file_ext == "folder":
-        result = await db.execute(
-            select(File).where(File.parent_id == target.id, File.kb_id == target.kb_id)
-        )
-        files.extend(result.scalars().all())
-
-    source_ids = tuple(
-        file.id for file in files if file.file_role == FILE_ROLE_SOURCE
-    )
-    document_ids: tuple[uuid.UUID, ...] = ()
-    if source_ids:
-        result = await db.execute(select(Document.id).where(Document.file_id.in_(source_ids)))
-        document_ids = tuple(result.scalars().all())
-    derived_files: list[File] = []
-    if document_ids:
-        result = await db.execute(
-            select(File).where(
-                File.source_document_id.in_(document_ids),
-                File.file_role == FILE_ROLE_DERIVED_IMAGE,
-            )
-        )
-        derived_files = list(result.scalars().all())
-    return FileDeletionPlan(
-        file_ids=tuple(file.id for file in files),
-        storage_keys=tuple(file.file_key for file in files if file.file_key),
-        derived_file_ids=tuple(file.id for file in derived_files),
-        derived_storage_keys=tuple(
-            file.file_key for file in derived_files if file.file_key
-        ),
-    )
-
-
-async def delete_file_storage(
-    storage: KnowledgeFileStorage,
-    plan: FileDeletionPlan,
-) -> None:
-    for file_key in plan.storage_keys:
-        try:
-            await storage.delete(file_key)
-        except Exception:
-            logger.warning("Failed to delete file from storage: %s", file_key)
-    for file_key in plan.derived_storage_keys:
-        try:
-            await storage.delete(file_key)
-        except Exception:
-            logger.warning("Failed to delete derived image: %s", file_key)
-
-
-async def persist_file_deletion(
-    db: AsyncSession,
-    plan: FileDeletionPlan,
-) -> None:
-    try:
-        await file_repository.delete_files_by_ids_async(db, plan.derived_file_ids)
-        await file_repository.delete_files_by_ids_async(db, plan.file_ids)
-        await db.commit()
-    except Exception:
-        await db.rollback()
-        raise
-
-
 async def update_file(
     db: AsyncSession,
     file_id: uuid.UUID,
@@ -589,6 +524,11 @@ async def update_file(
     max_folder_depth: int | None = None,
 ) -> File:
     file = await get_file(db, file_id, principal)
+    if file is None:
+        raise KnowledgeError.from_code("KB_FILE_NOT_FOUND")
+    file = await db.scalar(select(File).where(
+        File.id == file_id, File.kb_id == file.kb_id, file_repository.visible_file()
+    ).with_for_update().execution_options(populate_existing=True))
     if file is None:
         raise KnowledgeError.from_code("KB_FILE_NOT_FOUND")
     update_fields = update_data.model_dump(exclude_unset=True)

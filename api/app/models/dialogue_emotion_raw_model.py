@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 """对话情绪原始明细 ORM 模型
 
-数据源为 Neo4j Dialogue 节点的 emotion 字段（BERT 十分类），
+数据源为 Neo4j Dialogue 节点的 emotion 字段（情绪叶子编码），
 由 Celery 任务/全量脚本按对话粒度（一条对话一行）Upsert 到本表。
 
 存储口径：
@@ -26,7 +26,7 @@ class DialogueEmotionRaw(Base):
     dialogue_id = Column(String(255), nullable=False, unique=True, comment="Neo4j Dialogue.id 原始字符串（格式如 Dialog_<uuid>_<n>，非纯 uuid）")
     end_user_id = Column(UUID(as_uuid=True), nullable=False, comment="终端用户ID")
     created_at = Column(DateTime, nullable=False, comment="对话原始时刻（naive UTC，不预切日）")
-    emotion = Column(String(50), nullable=False, comment="情绪枚举（BERT 十分类英文 code）")
+    emotion = Column(String(50), nullable=False, comment="情绪叶子编码")
 
     __table_args__ = (
         Index("idx_dialogue_emotion_raw_user_time", "end_user_id", "created_at"),

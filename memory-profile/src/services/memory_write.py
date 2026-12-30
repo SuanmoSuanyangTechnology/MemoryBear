@@ -42,8 +42,8 @@ from src.config import ProfileSettings
 from src.infrastructure.conversation_activity import ConversationActivity
 from src.infrastructure.write_admission import (
     FAST_WRITE_TASK,
+    GRAPH_WRITE_TASK,
     RAG_WRITE_TASK,
-    WRITE_MESSAGE_TASK,
     WriteAdmission,
 )
 from src.models.references.end_user_model import EndUser
@@ -82,6 +82,23 @@ _MSG_INVALID_WRITE = "写入参数无效"
 _MSG_WRITE_FAILED = "写入失败"
 _MSG_RAG_DONE = "RAG 写入完成"
 _MSG_QUEUED = "已提交 {count} 个写入任务"
+_MSG_RATE_LIMITED = "请求过于频繁，请稍后再试"
+
+
+def _rate_limited_error(exc: AdmissionRejected) -> ProfileError:
+    """Map a refused admission (QPS or full queue) to the host's rate limit error."""
+
+    logger.warning(
+        "write admission rejected: reason=%s limit=%s",
+        exc.reason,
+        exc.limit,
+    )
+    return ProfileError(
+        BizCode.RATE_LIMITED,
+        _MSG_RATE_LIMITED,
+        detail=str(exc),
+        status_code=429,
+    )
 
 
 @dataclass(frozen=True, slots=True)
@@ -274,6 +291,10 @@ class MemoryWriteService:
                 storage_type=storage_type,
                 source=SOURCE_SERVICE_API,
             )
+        except ProfileError:
+            # Rate-limit rejections keep their own code/status; the global
+            # handler renders them instead of folding into 10001 写入失败.
+            raise
         except ValueError as exc:
             # Empty messages / bad role: a caller problem, never 10001, or the
             # caller retries as if the service were broken.
@@ -640,9 +661,12 @@ class MemoryWriteService:
             "skip_cursor_advance": skip_cursor_advance,
             "source": str(target_message.get("source") or source),
         }
-        return await admission.submit(
-            WRITE_MESSAGE_TASK, user_id=end_user_id, params=params, qps=qps
-        )
+        try:
+            return await admission.submit(
+                GRAPH_WRITE_TASK, user_id=end_user_id, params=params, qps=qps
+            )
+        except AdmissionRejected as exc:
+            raise _rate_limited_error(exc) from exc
 
     async def _dispatch_fast_write(
         self,
@@ -739,6 +763,8 @@ class MemoryWriteService:
                 # Not one message was admitted: reporting "RAG 写入完成" would
                 # claim a write that never happened. A partial rejection is a
                 # different case below — what did enqueue has taken effect.
+                if isinstance(exc, AdmissionRejected):
+                    raise _rate_limited_error(exc) from exc
                 raise
             logger.warning(
                 "RAG dispatch refused; skipping the remaining messages: end_user=%s "

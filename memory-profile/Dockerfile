@@ -27,6 +27,7 @@ COPY --from=builder --chown=10001:10001 /app/.venv ./.venv
 COPY --from=builder --chown=10001:10001 /build/memory-profile/alembic.ini ./alembic.ini
 COPY --from=builder --chown=10001:10001 /build/memory-profile/migrations ./migrations
 COPY --from=builder --chown=10001:10001 /build/memory-profile/src ./src
+
 USER 10001:10001
 EXPOSE 8080
 HEALTHCHECK --interval=30s --timeout=3s --start-period=10s --retries=3 \

@@ -3,6 +3,7 @@ import math
 import time
 import uuid
 from datetime import timedelta
+from types import SimpleNamespace
 from typing import Optional, Tuple
 
 from sqlalchemy import select
@@ -11,6 +12,7 @@ from sqlalchemy.orm import Session
 
 from app.aioRedis import aio_redis
 from app.core.api_key_utils import generate_api_key
+from app.core.app_access import ensure_app_access
 from app.core.error_codes import BizCode
 from app.core.exceptions import (
     BusinessException,
@@ -97,6 +99,15 @@ class ApiKeyService:
                 app = db.get(App, data.resource_id)
                 if not app:
                     raise BusinessException("关联的应用不存在", BizCode.BAD_REQUEST)
+                ensure_app_access(
+                    db,
+                    SimpleNamespace(
+                        tenant_id=workspace.tenant_id if workspace else None,
+                        current_workspace_id=workspace_id,
+                    ),
+                    app.id,
+                    write=False,
+                )
                 if expected_app_type and app.type != expected_app_type:
                     raise BusinessException(
                         f"API Key 类型 {data.type} 与应用类型 {app.type} 不匹配，期望应用类型为 {expected_app_type}",

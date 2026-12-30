@@ -38,15 +38,10 @@ _SUMMARY_COLUMNS = _columns(
     "workspace_id",
     "end_user_id",
     "apply_id",
-    # read_all compatibility fields are projected from the existing config row;
-    # no retired ontology table is joined.
-    # 在v0.5.11实现这些契约变更和字段收缩。
-    "scene_id",
     "is_default",
     "state",
     "chunker_strategy",
     "pruning_enabled",
-    "pruning_scene",
     "pruning_threshold",
     "statement_granularity",
     "include_dialogue_context",
@@ -84,6 +79,18 @@ RETRIEVAL_ENGINE_READ_COLUMNS = (
     *RETRIEVAL_ENGINE_COLUMNS,
     func.coalesce(MemoryConfigRow.is_default, False).label("is_default"),
 )
+CONFIDENCE_CALIBRATION_COLUMNS = (
+    func.coalesce(MemoryConfigRow.is_default, False).label("is_default"),
+    *_columns(
+        "config_id",
+        "confidence_calibration_enabled",
+        "confidence_auto_adjust_by_usage",
+        "confidence_suspicious_threshold",
+        "confidence_decay_half_life_days",
+        "confidence_max_pending",
+        "confidence_pending_in_retrieval",
+    ),
+)
 SPATIOTEMPORAL_ANCHOR_COLUMNS = (
     func.coalesce(MemoryConfigRow.is_default, False).label("is_default"),
     *_columns(
@@ -112,7 +119,6 @@ EXTRACTED_COLUMNS = _columns(
     "include_dialogue_context",
     "max_context",
     "pruning_enabled",
-    "pruning_scene",
     "pruning_threshold",
     "enable_self_reflexion",
     "iteration_period",

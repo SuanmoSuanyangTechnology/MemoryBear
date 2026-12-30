@@ -84,6 +84,7 @@ def assemble_process(settings: AppServiceSettings | None = None) -> AssembledPro
     load_catalogs()
     service_settings = settings or get_settings()
     setup_logging(
+        otel=True,
         service_name="application-service",
         level=service_settings.application_service_log_level,
         log_format=service_settings.application_service_log_format,

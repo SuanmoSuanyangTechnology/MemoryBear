@@ -34,7 +34,7 @@ from ...services.file_storage_service import (
 )
 from ...services.url_signer import generate_signed_url
 from ...storage import LocalStorage, MinIOStorage
-from ...storage.exceptions import StorageDeleteError, StorageDownloadError
+from ...storage.exceptions import StorageDeleteError, StorageDownloadError, StorageError
 from ..deps import require_principal
 
 api_logger = logging.getLogger(__name__)
@@ -193,6 +193,61 @@ async def upload_internal_file(
         f"Internal upload successful: file_id={record.id}, "
         f"size={record.file_size}")
     return ok(data=_upload_payload(record), msg="File upload successful")
+
+
+_SNAPSHOT_KEY_PREFIX = "extract_snapshot/"
+
+
+def _validate_snapshot_object_key(key: str) -> str:
+    if not key or key != key.strip() or "\\" in key or "\x00" in key:
+        raise BusinessException(
+            "Invalid snapshot object key", BizCode.BAD_REQUEST, 400)
+    if not key.startswith(_SNAPSHOT_KEY_PREFIX):
+        raise BusinessException(
+            "Snapshot object key must start with extract_snapshot/",
+            BizCode.BAD_REQUEST, 400)
+    if any(part in {"", ".", ".."} for part in key.split("/")):
+        raise BusinessException(
+            "Invalid snapshot object key", BizCode.BAD_REQUEST, 400)
+    return key
+
+
+@router.put("/snapshot-objects")
+async def put_snapshot_object(
+    request: Request,
+    principal: Annotated[Principal, Depends(require_principal)],
+    storage_service: Annotated[FileStorageService, Depends(get_file_storage_service)],
+    key: Annotated[str, Query(min_length=1, max_length=1024)],
+):
+    """Store a pipeline snapshot object at an explicit shared-storage key.
+
+    Internal callers (memory-jobs) own the key layout under
+    ``extract_snapshot/``; no FileMetadata row is created because these are
+    diagnostic artifacts, not user files.
+    """
+    tenant_id, _ = _tenant_context(principal)
+    object_key = _validate_snapshot_object_key(key)
+    content = await request.body()
+    if len(content) > settings.max_file_size:
+        raise BusinessException(
+            f"The object exceeds the {settings.max_file_size} byte limit",
+            BizCode.FILE_TOO_LARGE,
+        )
+    content_type = request.headers.get("content-type") or "application/octet-stream"
+    try:
+        await storage_service.storage.upload(object_key, content, content_type)
+    except StorageError as exc:
+        api_logger.error(
+            f"Failed to store snapshot object: key={object_key}, error={exc}")
+        raise BusinessException(
+            "Failed to store snapshot object", BizCode.INTERNAL_ERROR, 500) from exc
+    api_logger.info(
+        f"Snapshot object stored: key={object_key}, size={len(content)}, "
+        f"tenant_id={tenant_id}")
+    return ok(
+        data={"key": object_key, "size": len(content)},
+        msg="Snapshot object stored",
+    )
 
 
 @router.post("/pending")
@@ -399,8 +454,14 @@ async def get_internal_file_url(
     principal: Annotated[Principal, Depends(require_principal)],
     storage_service: Annotated[FileStorageService, Depends(get_file_storage_service)],
     expires: Annotated[int | None, Query(ge=1)] = None,
+    direct: bool = False,
 ):
-    """Return a tenant-checked access URL for a completed file."""
+    """Return a tenant-checked access URL for a completed file.
+
+    ``direct=True`` returns the raw object-storage presigned URL for
+    model-side video handling (or ``None`` for local storage), matching the
+    API's ``MultimodalService._get_video_url``.
+    """
     record = await _get_owned_record(file_id, principal)
     if record.status != "completed":
         raise _not_found()
@@ -409,6 +470,23 @@ async def get_internal_file_url(
         expires = settings.file_url_expires
 
     try:
+        if direct:
+            if isinstance(storage_service.storage, LocalStorage):
+                url = None
+            else:
+                url = await storage_service.get_file_url(
+                    record.file_key,
+                    expires=expires,
+                )
+            return ok(
+                data={
+                    "url": url,
+                    "expires_in": expires,
+                    "file_name": record.file_name,
+                },
+                msg="File URL generated successfully",
+            )
+
         # MinIO is intranet-only plain HTTP: external model providers cannot
         # fetch a raw presigned URL, so hand out the streamed gateway URL.
         if isinstance(storage_service.storage, (LocalStorage, MinIOStorage)):

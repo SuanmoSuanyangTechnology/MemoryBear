@@ -8,6 +8,10 @@ from jose import jwt, JWTError
 from auth_sdk.schema import ApiKeyContext, UserContext
 
 
+class JwksUnavailableError(RuntimeError):
+    """The JWKS source could not supply signing keys (identity unreachable/malformed)."""
+
+
 class TokenVerifier:
     """多算法验签：HS256 用 secret；RS256 用 JWKS（按 kid 匹配，kid 未命中强制刷新）。"""
 

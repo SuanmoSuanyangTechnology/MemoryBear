@@ -18,6 +18,14 @@ from fastapi import APIRouter, Depends, Header, Query, Request
 from fastapi.responses import JSONResponse
 from sqlalchemy.orm import Session
 
+from mem_permission.enforcement import (
+    exempt,
+    require_tenant_action,
+    require_tenant_menu,
+    require_tenant_read,
+    require_tenant_tab,
+)
+
 from src.alert_metric_bridge import report_quota_change_sync
 from src.core.deps import (
     cur_workspace_access_guard,
@@ -32,7 +40,7 @@ from src.db import get_db
 from src.i18n import get_default_locale, get_translator
 from src.models.tenant_model import Tenants
 from src.models.user_model import User
-from src.models.workspace_model import InviteStatus, WorkspaceMember
+from src.models.workspace_model import InviteStatus, Workspace, WorkspaceMember
 from src.schemas.response_schema import ApiResponse
 from src.schemas.workspace_schema import (
     WorkspaceCreate,
@@ -41,7 +49,7 @@ from src.schemas.workspace_schema import (
     WorkspaceMemberItem,
     WorkspaceMemberUpdate,
     WorkspaceModelOptionsResponse,
-    WorkspaceModelsResponse,
+    WorkspaceModelsDetailResponse,
     WorkspaceModelsUpdate,
     WorkspaceModelsValidationResponse,
     WorkspaceResponse,
@@ -54,6 +62,7 @@ from src.serializers import (
     WorkspaceMemberSerializer,
     WorkspaceSerializer,
 )
+from src.permission_runtime import target_member_action
 from src.services import (
     invite_service,
     quota,
@@ -95,8 +104,24 @@ def _convert_members_to_table_items(
     ]
 
 
-@router.get("", response_model=ApiResponse)
+_SPACE_MENU = ("tenant.space", None, None)
+_MODEL_TAB = ("tenant.space_config", "models", None)
+_CREATE_SPACE = ("tenant.space", None, "create")
+_KNOWLEDGE_UPLOAD = ("business.knowledge", None, "upload")
+
+
+@router.get(
+    "",
+    response_model=ApiResponse,
+)
 def get_workspaces(
+    matched: tuple | None = Depends(require_tenant_read(
+        _SPACE_MENU,
+        ("tenant.settings_users", None, None),
+        ("business.resources", "app", None),
+        ("business.knowledge", None, None),
+        allow_authenticated=True,
+    )),
     include_current: bool = Query(True, description="是否包含当前工作空间"),
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
@@ -112,7 +137,24 @@ def get_workspaces(
         include_current,
     )
 
-    workspaces = workspace_service.get_user_workspaces(db, current_user)
+    if matched is None:
+        query = db.query(Workspace.id, Workspace.name, Workspace.storage_type).join(
+            WorkspaceMember, WorkspaceMember.workspace_id == Workspace.id
+        ).filter(
+            Workspace.tenant_id == current_tenant.id,
+            Workspace.is_active.is_(True),
+            WorkspaceMember.user_id == current_user.id,
+            WorkspaceMember.is_active.is_(True),
+        )
+        if not include_current and current_user.current_workspace_id:
+            query = query.filter(Workspace.id != current_user.current_workspace_id)
+        rows = query.order_by(Workspace.updated_at.desc(), Workspace.id).all()
+        return success(data=[dict(row._mapping) for row in rows], msg=t("workspace.list_retrieved"))
+
+    workspaces = [
+        w for w in workspace_service.get_user_workspaces(db, current_user)
+        if w.tenant_id == current_tenant.id
+    ]
 
     if not include_current and current_user.current_workspace_id:
         workspaces = [
@@ -130,7 +172,11 @@ def get_workspaces(
     return success(data=workspaces_i18n, msg=t("workspace.list_retrieved"))
 
 
-@router.post("", response_model=ApiResponse)
+@router.post(
+    "",
+    response_model=ApiResponse,
+    dependencies=[Depends(require_tenant_action("tenant.space", "create"))],
+)
 def create_workspace(
     workspace: WorkspaceCreate,
     language_type: str = Header(default="zh", alias="X-Language-Type"),
@@ -169,7 +215,13 @@ def create_workspace(
     return success(data=result_i18n, msg=t("workspace.created"))
 
 
-@router.put("", response_model=ApiResponse)
+@router.put(
+    "",
+    response_model=ApiResponse,
+    dependencies=[
+        Depends(require_tenant_menu("tenant.space_config", resource_guard="current_workspace"))
+    ],
+)
 @cur_workspace_access_guard()
 def update_workspace(
     workspace: WorkspaceUpdate,
@@ -196,7 +248,17 @@ def update_workspace(
     return success(data=result_i18n, msg=t("workspace.updated"))
 
 
-@router.get("/temporary-memory-retention", response_model=ApiResponse)
+@router.get(
+    "/temporary-memory-retention",
+    response_model=ApiResponse,
+    dependencies=[
+        Depends(
+            require_tenant_tab(
+                "tenant.space_config", "memory", resource_guard="current_workspace"
+            )
+        )
+    ],
+)
 @cur_workspace_access_guard()
 def get_workspace_retention_policy(
     db: Session = Depends(get_db),
@@ -222,7 +284,20 @@ def get_workspace_retention_policy(
     )
 
 
-@router.put("/temporary-memory-retention", response_model=ApiResponse)
+@router.put(
+    "/temporary-memory-retention",
+    response_model=ApiResponse,
+    dependencies=[
+        Depends(
+            require_tenant_action(
+                "tenant.space_config",
+                "save_config",
+                tab_code="memory",
+                resource_guard="current_workspace",
+            )
+        )
+    ],
+)
 @cur_workspace_access_guard()
 def update_workspace_retention_policy(
     policy: WorkspaceRetentionPolicyUpdate,
@@ -249,7 +324,17 @@ def update_workspace_retention_policy(
     )
 
 
-@router.get("/members", response_model=ApiResponse)
+@router.get(
+    "/members",
+    response_model=ApiResponse,
+    dependencies=[
+        Depends(
+            require_tenant_menu(
+                "tenant.settings_members", resource_guard="current_workspace"
+            )
+        )
+    ],
+)
 @cur_workspace_access_guard()
 def get_cur_workspace_members(
     db: Session = Depends(get_db),
@@ -282,7 +367,11 @@ def get_cur_workspace_members(
     return success(data=members_i18n, msg=t("workspace.members.list_retrieved"))
 
 
-@router.put("/members", response_model=ApiResponse)
+@router.put(
+    "/members",
+    response_model=ApiResponse,
+    dependencies=[Depends(target_member_action("role_update"))],
+)
 def update_workspace_members(
     updates: list[WorkspaceMemberUpdate],
     db: Session = Depends(get_db),
@@ -307,7 +396,11 @@ def update_workspace_members(
     return success(msg=t("workspace.members.role_updated"))
 
 
-@router.delete("/members/{member_id}", response_model=ApiResponse)
+@router.delete(
+    "/members/{member_id}",
+    response_model=ApiResponse,
+    dependencies=[Depends(target_member_action("remove"))],
+)
 def delete_workspace_member(
     member_id: uuid.UUID,
     db: Session = Depends(get_db),
@@ -333,7 +426,17 @@ def delete_workspace_member(
     return success(msg=t("workspace.members.deleted"))
 
 
-@router.post("/invites", response_model=ApiResponse)
+@router.post(
+    "/invites",
+    response_model=ApiResponse,
+    dependencies=[
+        Depends(
+            require_tenant_action(
+                "tenant.settings_members", "invite", resource_guard="current_workspace"
+            )
+        )
+    ],
+)
 @cur_workspace_access_guard()
 def create_workspace_invite(
     invite_data: WorkspaceInviteCreate,
@@ -368,7 +471,17 @@ def create_workspace_invite(
     return success(data=result_i18n, msg=t("workspace.invites.created"))
 
 
-@router.get("/invites", response_model=ApiResponse)
+@router.get(
+    "/invites",
+    response_model=ApiResponse,
+    dependencies=[
+        Depends(
+            require_tenant_menu(
+                "tenant.settings_members", resource_guard="current_workspace"
+            )
+        )
+    ],
+)
 @cur_workspace_access_guard()
 def get_workspace_invites(
     status_filter: InviteStatus | None = Query(None, alias="status"),
@@ -403,6 +516,7 @@ def get_workspace_invites(
 
 
 @public_router.get("/invites/validate/{token}", response_model=ApiResponse)
+@exempt("匿名邀请校验：受邀人此时可能还没有账号，不能要求登录或菜单权限")
 def get_workspace_invite_info(
     token: str,
     db: Session = Depends(get_db),
@@ -419,7 +533,11 @@ def get_workspace_invite_info(
     return success(data=result_i18n, msg=t("workspace.invites.validated"))
 
 
-@router.delete("/invites/{invite_id}", response_model=ApiResponse)
+@router.delete(
+    "/invites/{invite_id}",
+    response_model=ApiResponse,
+)
+@exempt("撤销邀请不再对应菜单按钮，沿用当前空间及邀请业务权限校验")
 @cur_workspace_access_guard()
 def revoke_workspace_invite(
     invite_id: uuid.UUID,
@@ -451,6 +569,7 @@ def revoke_workspace_invite(
 
 
 @router.put("/{workspace_id}/switch", response_model=ApiResponse)
+@exempt("切换空间是进入任何菜单的前置动作，套菜单鉴权会形成自锁；空间归属由 workspace_access_guard 判定")
 @workspace_access_guard()
 def switch_workspace(
     workspace_id: uuid.UUID,
@@ -470,7 +589,11 @@ def switch_workspace(
     return success(msg=t("workspace.switched"))
 
 
-@router.get("/storage", response_model=ApiResponse)
+@router.get(
+    "/storage",
+    response_model=ApiResponse,
+)
+@exempt("页面初始化需要读取当前空间存储类型，由当前空间访问守卫校验，不要求空间配置菜单权限")
 @cur_workspace_access_guard()
 def get_workspace_storage_type(
     db: Session = Depends(get_db),
@@ -497,7 +620,11 @@ def get_workspace_storage_type(
     )
 
 
-@router.get("/default_models", response_model=ApiResponse)
+@router.get(
+    "/default_models",
+    response_model=ApiResponse,
+    dependencies=[Depends(require_tenant_read(_MODEL_TAB, _CREATE_SPACE))],
+)
 def get_default_workspace_models(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
@@ -513,7 +640,19 @@ def get_default_workspace_models(
     return success(data=WorkspaceDefaultModelPresetResponse.model_validate(data))
 
 
-@router.get("/model_options", response_model=ApiResponse)
+@router.get(
+    "/model_options",
+    response_model=ApiResponse,
+    dependencies=[
+        Depends(require_tenant_read(
+            _MODEL_TAB, _CREATE_SPACE,
+            ("business.knowledge", None, "create"),
+            ("business.knowledge", None, "save_config"),
+            _KNOWLEDGE_UPLOAD,
+            ("business.memory", None, None),
+        ))
+    ],
+)
 def get_workspace_model_options(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
@@ -527,7 +666,18 @@ def get_workspace_model_options(
     return success(data=WorkspaceModelOptionsResponse.model_validate(data))
 
 
-@router.get("/workspace_models", response_model=ApiResponse)
+@router.get(
+    "/workspace_models",
+    response_model=ApiResponse,
+    dependencies=[
+        Depends(require_tenant_read(
+            _MODEL_TAB, _KNOWLEDGE_UPLOAD,
+            ("business.memory", None, None),
+            ("business.prompt_tuning", None, None),
+            resource_guard="current_workspace",
+        ))
+    ],
+)
 @cur_workspace_access_guard()
 def workspace_models_configs(
     db: Session = Depends(get_db),
@@ -553,13 +703,21 @@ def workspace_models_configs(
         configs.get("rerank"),
         configs.get("reembed_job_id"),
     )
-    return success(
-        data=WorkspaceModelsResponse.model_validate(configs),
-        msg=t("workspace.models.config_retrieved"),
-    )
+    data = WorkspaceModelsDetailResponse.model_validate(configs)
+    return success(data=data, msg=t("workspace.models.config_retrieved"))
 
 
-@router.post("/workspace_models/validate", response_model=ApiResponse)
+@router.post(
+    "/workspace_models/validate",
+    response_model=ApiResponse,
+    dependencies=[
+        Depends(
+            require_tenant_tab(
+                "tenant.space_config", "models", resource_guard="current_workspace"
+            )
+        )
+    ],
+)
 @cur_workspace_access_guard()
 def validate_workspace_models_configs(
     models_update: WorkspaceModelsUpdate | None = None,
@@ -590,7 +748,20 @@ def validate_workspace_models_configs(
     )
 
 
-@router.put("/workspace_models", response_model=ApiResponse)
+@router.put(
+    "/workspace_models",
+    response_model=ApiResponse,
+    dependencies=[
+        Depends(
+            require_tenant_action(
+                "tenant.space_config",
+                "save_config",
+                "models",
+                resource_guard="current_workspace",
+            )
+        )
+    ],
+)
 @cur_workspace_access_guard()
 def update_workspace_models_configs(
     models_update: WorkspaceModelsUpdate,

@@ -13,7 +13,14 @@ import InterventionList from './InterventionList'
 import MemoryRecall from './MemoryRecall'
 import WaitingModelResponse from './WaitingModelResponse'
 import LogDetailTimeline from '@/views/ApplicationConfig/components/LogDetailTimeline'
-import { isMemoryStageStep, type TimelineChatItem } from '@/views/ApplicationConfig/utils/logTimeline'
+import {
+  buildTimelineSteps,
+  hydrateTimelineSteps,
+  isMemoryStageStep,
+  sortTimelineSteps,
+  type Timeline,
+  type TimelineChatItem,
+} from '@/views/ApplicationConfig/utils/logTimeline'
 
 const getFileUrl = (file: any) => {
   return file.thumbUrl || file.url || (file.originFileObj ? URL.createObjectURL(file.originFileObj) : undefined)
@@ -195,7 +202,26 @@ const ChatContent: FC<ChatContentProps> = ({
     return text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#039;')
   }
 
-  const getTimeline = (item: ChatItem) => (item as TimelineChatItem).timeline
+  const getTimeline = (item: ChatItem): Timeline | undefined => {
+    const streamed = (item as TimelineChatItem).timeline
+    if (streamed?.steps?.length) {
+      return { ...streamed, steps: sortTimelineSteps(streamed.steps) }
+    }
+    const persisted = item.meta_data?.timeline
+    if (!persisted?.steps?.length) return undefined
+    const hydrated = hydrateTimelineSteps(
+      { ...persisted, steps: sortTimelineSteps(persisted.steps) },
+      item.content,
+      item.meta_data?.reasoning_content,
+    )
+    const unresolved = hydrated.steps.some(step =>
+      (step.type === 'text' || step.type === 'reasoning')
+      && step.content === undefined
+      && Number(step.length || 0) > 0
+    )
+    if (unresolved) return undefined
+    return buildTimelineSteps(hydrated, [])
+  }
 
   const getTimelineText = (item: ChatItem) =>
     (getTimeline(item)?.steps || [])
@@ -286,8 +312,10 @@ const ChatContent: FC<ChatContentProps> = ({
           const hasMemoryRecall = Boolean(memoryRetrieval?.tool_calls?.length)
           if (!item) return null
           const outputs = item.meta_data?.outputs?.filter(output => output.content && output.content.trim() !== '')
-          const timelineSteps = getTimeline(item)?.steps || []
+          const timeline = getTimeline(item)
+          const timelineSteps = timeline?.steps || []
           const hasTimeline = Boolean(timelineSteps.length)
+          const timelineHasReasoning = timelineSteps.some(step => step.type === 'reasoning')
           // A long_term_memory step with memory_stage frames renders the recall
           // panel in place, so skip the standalone panel after the timeline.
           const memoryRecallInTimeline = hasTimeline && timelineSteps.some(step => isMemoryStageStep(step, memoryRetrieval))
@@ -334,7 +362,7 @@ const ChatContent: FC<ChatContentProps> = ({
                         'rb:pl-7': item.role === 'assistant' && typeof item.meta_data?.error === 'string' && typeof renderRuntime !== 'function',
                       })}>
                         {hasTimeline
-                          ? <LogDetailTimeline item={item as TimelineChatItem} source={source || ''} isStreaming={isActiveStream} />
+                          ? <LogDetailTimeline item={{ ...item, timeline } as TimelineChatItem} source={source || ''} isStreaming={isActiveStream} />
                           : item.subContent && renderRuntime && renderRuntime(item, index)}
                         {shouldShowMemoryRecall && memoryRetrieval && (
                           <MemoryRecall
@@ -343,7 +371,7 @@ const ChatContent: FC<ChatContentProps> = ({
                             isStreaming={isActiveStream}
                           />
                         )}
-                        {item.meta_data?.reasoning_content &&
+                        {item.meta_data?.reasoning_content && !timelineHasReasoning &&
                           <div className={clsx("rb:mb-4 rb-border rb:rounded-xl rb:px-4 rb:pt-4 rb:bg-white", {
                             'rb:hover:bg-gray-100 rb:w-64': !isReasoningExpanded(index)
                           })}>

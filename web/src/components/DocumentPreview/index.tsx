@@ -1,11 +1,3 @@
-/*
- * @Description:
- * @Version: 0.0.1
- * @Author: yujiangping
- * @Date: 2026-03-16 19:01:12
- * @LastEditors: yujiangping
- * @LastEditTime: 2026-03-20 12:12:20
- */
 import { type FC } from 'react';
 import { Spin, Alert, Button, Table, Image, Flex } from 'antd';
 import {
@@ -24,6 +16,10 @@ import {
   previewableTypes,
   isTextExt,
   isMarkdownExt,
+  isHtmlExt,
+  isJsonExt,
+  isAudioExt,
+  isVideoExt,
   isImageExt,
   isPdfExt,
   isWordExt,
@@ -31,6 +27,11 @@ import {
   isPptExt,
   isPreviewableExt,
   MAX_PREVIEW_ROWS,
+  PDF_MIN_SCALE,
+  PDF_MAX_SCALE,
+  PPT_MIN_ZOOM,
+  PPT_MAX_ZOOM,
+  PPT_ZOOM_STEP,
 } from './utils';
 
 interface DocumentPreviewProps {
@@ -60,17 +61,21 @@ const DocumentPreview: FC<DocumentPreviewProps> = ({
     htmlContent,
     excelData,
     csvTruncated,
+    pdfContainerRef,
     pdfCanvasRef,
     pdfCurrentPage,
     pdfTotalPages,
     pdfScale,
     handlePdfPageChange,
     handlePdfZoom,
-    pptSlides,
+    pptContainerRef,
     pptCurrentPage,
     pptTotalPages,
-    setPptCurrentPage,
+    pptZoom,
+    handlePptPageChange,
+    handlePptZoom,
     imageBlobUrl,
+    mediaBlobUrl,
     handleRetry,
     handleError,
   } = useDocumentPreview({ fileUrl, fileName, fileExt });
@@ -86,12 +91,20 @@ const DocumentPreview: FC<DocumentPreviewProps> = ({
 
   if (!isPreviewableExt(ext)) {
     return (
-      <Alert
-        message={t('knowledgeBase.fileAcceptTip')}
-        description={`${t('knowledgeBase.previewableTypes')}${previewableTypes.join(', ')}`}
-        type="warning"
-        showIcon
-      />
+      <Flex
+        align="center"
+        justify="center"
+        className={`rb:w-full ${className}`}
+        style={{ width, height }}
+      >
+        <Alert
+          className="rb:w-fit rb:max-w-full"
+          message={t('knowledgeBase.fileAcceptTip')}
+          description={`${t('knowledgeBase.previewableTypes')}${previewableTypes.join(', ')}`}
+          type="warning"
+          showIcon
+        />
+      </Flex>
     );
   }
 
@@ -153,29 +166,56 @@ const DocumentPreview: FC<DocumentPreviewProps> = ({
         </div>
       )}
 
-      {/* Text preview - line-by-line virtual scrolling with react-window */}
-      {isTextExt(ext) && !error && !loading && (
+      {/* HTML preview - sandboxed to prevent scripts from running */}
+      {isHtmlExt(ext) && !error && !loading && (
+        <iframe
+          title={fileName || t('knowledgeBase.documentPreview')}
+          srcDoc={textContent}
+          sandbox=""
+          referrerPolicy="no-referrer"
+          className="rb:w-full rb:flex-1 rb:min-h-0 rb:border-0 rb:bg-white"
+        />
+      )}
+
+      {/* Text / JSON preview - line-by-line virtual scrolling with react-window */}
+      {(isTextExt(ext) || isJsonExt(ext)) && !error && !loading && (
         <TextVirtualList content={textContent} />
       )}
 
-      {/* Word preview */}
-      {isWordExt(ext) && !error && !loading && (
-        ext === '.doc' ? (
-          /* The legacy .doc format cannot be parsed on the frontend, prompt to download */
-          <Flex align="center" justify="center" className="rb:w-full rb:flex-1 rb:bg-gray-50">
-            <div className="rb:text-center">
-              <p className="rb:text-gray-600 rb:mb-4">{t('knowledgeBase.docFormatNotSupported')}</p>
-              <Button icon={<DownloadOutlined />} type="primary" onClick={handleDownload}>{t('knowledgeBase.downloadFile')}</Button>
-            </div>
-          </Flex>
-        ) : (
-          <div className="rb:w-full rb:flex-1 rb:overflow-auto rb:bg-white rb:p-6 rb:rounded rb:border rb:border-gray-200">
-            <div
-              className="rb:prose rb:max-w-none"
-              dangerouslySetInnerHTML={{ __html: htmlContent }}
+      {/* Audio / video preview */}
+      {(isAudioExt(ext) || isVideoExt(ext)) && !error && !loading && (
+        <Flex align="center" justify="center" className="rb:w-full rb:flex-1 rb:min-h-0 rb:overflow-auto rb:bg-gray-50 rb:p-4">
+          {isAudioExt(ext) ? (
+            <audio
+              key={mediaBlobUrl}
+              controls
+              src={mediaBlobUrl}
+              className="rb:w-full rb:max-w-xl"
+              onError={() => handleError(t('knowledgeBase.mediaLoadFailed'))}
             />
-          </div>
-        )
+          ) : (
+            <video
+              key={mediaBlobUrl}
+              controls
+              playsInline
+              preload="metadata"
+              src={mediaBlobUrl}
+              className="rb:max-w-full rb:max-h-full"
+              style={{ maxWidth: '100%', maxHeight: '100%' }}
+              onError={() => handleError(t('knowledgeBase.mediaLoadFailed'))}
+            />
+          )}
+        </Flex>
+      )}
+
+      {/* Word preview */}
+      {isWordExt(ext) && ext !== '.doc' && !error && !loading && (
+        <div className="rb:w-full rb:flex-1 rb:overflow-auto rb:bg-white rb:p-6 rb:rounded rb:border rb:border-gray-200">
+          <div
+            className="rb:prose rb:max-w-none"
+            dangerouslySetInnerHTML={{ __html: htmlContent }}
+          />
+        </div>
       )}
 
       {/* Excel/CSV preview */}
@@ -211,12 +251,12 @@ const DocumentPreview: FC<DocumentPreviewProps> = ({
       )}
 
       {/* PDF preview - with pagination and zoom */}
-      {isPdfExt(ext) && !error && !loading && (
+      {isPdfExt(ext) && !error && (
         <>
-          <Flex justify="center" className="rb:w-full rb:flex-1 rb:overflow-auto rb:bg-gray-100 rb:p-4!">
+          <Flex ref={pdfContainerRef} justify="center" className="rb:w-full rb:flex-1 rb:overflow-auto rb:bg-gray-100 rb:p-4!">
             <canvas ref={pdfCanvasRef} className="rb:shadow-lg" />
           </Flex>
-          {pdfTotalPages > 0 && (
+          {!loading && pdfTotalPages > 0 && (
             <PaginationBar
               currentPage={pdfCurrentPage}
               totalPages={pdfTotalPages}
@@ -226,8 +266,8 @@ const DocumentPreview: FC<DocumentPreviewProps> = ({
                   <Button
                     size="small"
                     icon={<ZoomOutOutlined />}
-                    disabled={pdfScale <= 0.5}
-                    onClick={() => handlePdfZoom(-0.25)}
+                    disabled={pdfScale <= PDF_MIN_SCALE}
+                    onClick={() => handlePdfZoom(-0.05)}
                   />
                   <span className="rb:text-sm rb:text-gray-600 rb:min-w-12 rb:text-center">
                     {Math.round(pdfScale * 100)}%
@@ -235,8 +275,8 @@ const DocumentPreview: FC<DocumentPreviewProps> = ({
                   <Button
                     size="small"
                     icon={<ZoomInOutlined />}
-                    disabled={pdfScale >= 3}
-                    onClick={() => handlePdfZoom(0.25)}
+                    disabled={pdfScale >= PDF_MAX_SCALE}
+                    onClick={() => handlePdfZoom(0.05)}
                   />
                 </Flex>
               }
@@ -246,45 +286,38 @@ const DocumentPreview: FC<DocumentPreviewProps> = ({
       )}
 
       {/* PPT/PPTX preview */}
-      {isPptExt(ext) && !error && !loading && (
+      {isPptExt(ext) && ext !== '.ppt' && (
+        /* Client-side rendering container (@aiden0z/pptx-renderer). Always mounted so the hook effect can access it. */
         <>
-          {pptSlides.length > 0 ? (
-            /* Local rendering mode (the server returned a parseable format) */
-            <>
-              <Flex align="center" justify="center" className="rb:w-full rb:flex-1 rb:overflow-auto rb:bg-gray-100 rb:p-4!">
-                <img
-                  src={pptSlides[pptCurrentPage - 1]}
-                  alt={`Slide ${pptCurrentPage}`}
-                  className="rb:max-w-full rb:max-h-full rb:object-contain rb:shadow-lg"
-                />
-              </Flex>
-              <PaginationBar
-                currentPage={pptCurrentPage}
-                totalPages={pptTotalPages}
-                onPageChange={(page) => {
-                  if (page >= 1 && page <= pptTotalPages) setPptCurrentPage(page);
-                }}
-              />
-            </>
-          ) : (
-            /* Office Online Viewer fallback */
-            <Flex vertical className="rb:w-full rb:flex-1">
-              <iframe
-                src={`https://view.officeapps.live.com/op/embed.aspx?src=${encodeURIComponent(fileUrl)}`}
-                width="100%"
-                height="100%"
-                title={fileName || t('knowledgeBase.pptPreview')}
-                className="rb:border-0 rb:flex-1"
-                style={{ border: 'none' }}
-                onError={() => handleError(t('knowledgeBase.pptPreviewFailed'))}
-              />
-              <Flex align="center" justify="center" gap={12} className="rb:py-2! rb:px-4! rb:bg-white rb:border-t rb:border-gray-200">
-                <span className="rb:text-sm rb:text-gray-500">{t('knowledgeBase.useOfficeOnlinePreview')}</span>
-                <Button size="small" icon={<DownloadOutlined />} onClick={handleDownload}>
-                  {t('knowledgeBase.downloadFile')}
-                </Button>
-              </Flex>
-            </Flex>
+          <div
+            ref={pptContainerRef}
+            className="rb:w-full rb:flex-1 rb:min-h-0 rb:overflow-auto rb:bg-gray-100"
+          />
+          {!loading && !error && pptTotalPages > 0 && (
+            <PaginationBar
+              currentPage={pptCurrentPage}
+              totalPages={pptTotalPages}
+              onPageChange={handlePptPageChange}
+              extraControls={
+                <Flex align="center" gap={4} className="rb:ml-4!">
+                  <Button
+                    size="small"
+                    icon={<ZoomOutOutlined />}
+                    disabled={pptZoom <= PPT_MIN_ZOOM}
+                    onClick={() => handlePptZoom(-PPT_ZOOM_STEP)}
+                  />
+                  <span className="rb:text-sm rb:text-gray-600 rb:min-w-12 rb:text-center">
+                    {Math.round(pptZoom * 100)}%
+                  </span>
+                  <Button
+                    size="small"
+                    icon={<ZoomInOutlined />}
+                    disabled={pptZoom >= PPT_MAX_ZOOM}
+                    onClick={() => handlePptZoom(PPT_ZOOM_STEP)}
+                  />
+                </Flex>
+              }
+            />
           )}
         </>
       )}

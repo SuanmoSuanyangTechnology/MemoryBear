@@ -28,19 +28,21 @@ from ...rag.knowledge_graph.config import (
     resolve_graph_pipeline,
 )
 from ...rag.knowledge_graph.elasticsearch_store import GraphElasticsearchStore
-from ...rag.retrieval.async_elasticsearch import collection_name_for_knowledge
+from ...repositories import knowledge as knowledge_repository
+from ...repositories.chunk_reads import deleting_sources
+from ...repositories.file import visible_file
 from ...repositories.model_registry import AsyncSQLModelRegistry
 from ...repositories.parser_configuration import AsyncParserConfigurationRepository
 from ...services import file as file_service
 from ...services import graph as graph_service
 from ...services import knowledge as knowledge_service
 from ...services import knowledge_copy as knowledge_copy_service
+from ...services.chunk_policy import effective_parent_child_mode
 from ...services.document_upload_policy import DOCUMENT_UPLOAD_EXTENSIONS
 from ...services.knowledge_commands import (
     dispatch_graph_transition,
     dispatch_reparse_snapshots,
     dispatch_sync,
-    load_reparse_snapshots,
 )
 from ...services.knowledge_file_storage import KnowledgeFileStorage
 from ...services.knowledge_model_validation import validate_requested_knowledge_model_availability
@@ -62,9 +64,16 @@ from ..dependencies import (
     get_runtime,
     get_source,
     require_knowledge_copy_principal,
+    supports_qa_libraries,
 )
 from ..error_handlers import render_error
 from ..knowledge_capacity import check_workspace_capacity
+from ..permission_dependencies import (
+    KNOWLEDGE_READ,
+    exempt,
+    knowledge_update_guard,
+    require_knowledge_action,
+)
 from ..query_validation import localized_query_validation
 from ..schemas.chunk import KnowledgeRetrievalSource
 from ..schemas.common import SERVICE_UNAVAILABLE_RESPONSE, SuccessEnvelope, success
@@ -114,15 +123,16 @@ def _success(
 
 
 @router.get("/knowledgetype", response_model=SuccessEnvelope[list[str]])
+@exempt("知识库类型枚举：公开字典接口")
 async def get_knowledge_types(request: Request) -> SuccessEnvelope[list[str]]:
-    return _success(
-        request,
-        list(KnowledgeType),
-        "Successfully obtained the knowledge type",
-    )
+    types = [kind.value for kind in KnowledgeType if kind != KnowledgeType.QA]
+    if await get_source(request) is KnowledgeRetrievalSource.EXTERNAL_API:
+        types.append(KnowledgeType.QA.value)
+    return _success(request, types, "Successfully obtained the knowledge type")
 
 
 @router.get("/permissiontype", response_model=SuccessEnvelope[list[str]])
+@exempt("知识库权限类型枚举：公开字典接口")
 async def get_permission_types(request: Request) -> SuccessEnvelope[list[str]]:
     return _success(
         request,
@@ -132,6 +142,7 @@ async def get_permission_types(request: Request) -> SuccessEnvelope[list[str]]:
 
 
 @router.get("/parsertype", response_model=SuccessEnvelope[list[str]])
+@exempt("解析器类型枚举：公开字典接口")
 async def get_parser_types(request: Request) -> SuccessEnvelope[list[str]]:
     return _success(
         request,
@@ -140,7 +151,11 @@ async def get_parser_types(request: Request) -> SuccessEnvelope[list[str]]:
     )
 
 
-@router.get("/knowledge_graph_entity_types", response_model=SuccessEnvelope[str])
+@router.get(
+    "/knowledge_graph_entity_types",
+    response_model=SuccessEnvelope[str],
+    dependencies=[Depends(KNOWLEDGE_READ)],
+)
 async def get_knowledge_graph_entity_types(
     request: Request,
     llm_id: uuid.UUID,
@@ -183,6 +198,7 @@ async def get_knowledge_graph_entity_types(
 @router.get(
     "/check/yuque/auth",
     response_model=SuccessEnvelope[None],
+    dependencies=[Depends(KNOWLEDGE_READ)],
 )
 async def check_yuque_auth(
     request: Request,
@@ -203,6 +219,7 @@ async def check_yuque_auth(
 @router.get(
     "/check/feishu/auth",
     response_model=SuccessEnvelope[None],
+    dependencies=[Depends(KNOWLEDGE_READ)],
 )
 async def check_feishu_auth(
     request: Request,
@@ -226,6 +243,7 @@ async def check_feishu_auth(
 @router.get(
     "/knowledges",
     response_model=SuccessEnvelope[dict[str, Any]],
+    dependencies=[Depends(KNOWLEDGE_READ)],
 )
 async def get_knowledges(
     request: Request,
@@ -279,6 +297,7 @@ async def get_knowledges(
     "/knowledge",
     response_model=SuccessEnvelope[dict[str, Any]],
     responses=SERVICE_UNAVAILABLE_RESPONSE,
+    dependencies=[Depends(require_knowledge_action("create"))],
 )
 async def create_knowledge(
     request: Request,
@@ -308,7 +327,11 @@ async def create_knowledge(
     )
 
 
-@router.post("/{knowledge_id}/copy", response_model=SuccessEnvelope[dict[str, Any]])
+@router.post(
+    "/{knowledge_id}/copy",
+    response_model=SuccessEnvelope[dict[str, Any]],
+    dependencies=[Depends(require_knowledge_action("copy"))],
+)
 async def copy_knowledge(
     request: Request,
     knowledge_id: uuid.UUID,
@@ -320,12 +343,20 @@ async def copy_knowledge(
 ) -> SuccessEnvelope[dict[str, Any]]:
     await check_workspace_capacity(request, runtime, principal)
     async with runtime.database.async_session() as db:
-        data = await knowledge_copy_service.copy_knowledge_configuration(
-            db,
-            knowledge_id,
-            principal,
-            name=name,
+        source = await knowledge_repository.get_knowledge_by_id_in_workspace_async(
+            db, knowledge_id, principal.workspace_id
         )
+        if source is not None and source.is_qa:
+            from ...services.qa.copy import copy_library
+
+            data = await copy_library(db, source, principal, name)
+        else:
+            data = await knowledge_copy_service.copy_knowledge_configuration(
+                db,
+                knowledge_id,
+                principal,
+                name=name,
+            )
     return _success(
         request,
         data,
@@ -333,7 +364,11 @@ async def copy_knowledge(
     )
 
 
-@router.get("/{knowledge_id}", response_model=SuccessEnvelope[dict[str, Any]])
+@router.get(
+    "/{knowledge_id}",
+    response_model=SuccessEnvelope[dict[str, Any]],
+    dependencies=[Depends(KNOWLEDGE_READ)],
+)
 async def get_knowledge(
     request: Request,
     knowledge_id: uuid.UUID,
@@ -358,6 +393,7 @@ async def get_knowledge(
 @router.get(
     "/{knowledge_id}/chunk-policy",
     response_model=SuccessEnvelope[KnowledgeChunkPolicy],
+    dependencies=[Depends(KNOWLEDGE_READ)],
 )
 async def get_knowledge_chunk_policy(
     request: Request,
@@ -369,18 +405,14 @@ async def get_knowledge_chunk_policy(
         knowledge = await knowledge_service.get_knowledge(db, knowledge_id, principal)
         if knowledge is None:
             raise knowledge_service._not_found()
-        config = await AsyncParserConfigurationRepository(db).get_effective_knowledge(knowledge_id)
-        if config is None:
-            raise KnowledgeError.from_code("KB_KNOWLEDGE_PARSER_CONFIG_INVALID")
-        parent_child_mode = (
-            None if config.chunk_method is None else config.chunk_method == "parent_child"
-        )
+        parent_child_mode = await effective_parent_child_mode(db, knowledge)
+        allowed_extensions = [] if knowledge.is_folder else list(DOCUMENT_UPLOAD_EXTENSIONS)
     return _success(
         request,
         KnowledgeChunkPolicy(
             parent_child_mode=parent_child_mode,
             max_file_size=runtime.settings.max_file_size,
-            allowed_extensions=[] if knowledge.is_folder else list(DOCUMENT_UPLOAD_EXTENSIONS),
+            allowed_extensions=allowed_extensions,
         ),
         "Successfully obtained knowledge base chunk policy",
     )
@@ -395,6 +427,7 @@ async def update_knowledge(
     request: Request,
     knowledge_id: uuid.UUID,
     update_data: KnowledgeUpdate,
+    authorize_update: Annotated[Any, Depends(knowledge_update_guard(allow_share=True))],
     principal: Annotated[Principal, Depends(get_principal)],
     runtime: Annotated[ProcessRuntime, Depends(get_runtime)],
     source: Annotated[KnowledgeRetrievalSource, Depends(get_source)],
@@ -405,16 +438,13 @@ async def update_knowledge(
             knowledge_id,
             update_data,
             principal,
+            allow_qa_share=source is KnowledgeRetrievalSource.MANAGER_API,
             max_folder_depth=runtime.settings.kb_knowledge_folder_max_depth,
         )
+        await authorize_update(plan)
         await validate_requested_knowledge_model_availability(
             update_data.model_dump(exclude_unset=True), principal, runtime.model_runtime
         )
-        if plan.delete_vector_index and plan.write_input_error is None:
-            await (await runtime.elasticsearch.client()).indices.delete(
-                index=collection_name_for_knowledge(knowledge_id),
-                ignore_unavailable=True,
-            )
         outcome = await knowledge_service.apply_knowledge_update(
             db,
             plan,
@@ -441,27 +471,27 @@ async def dispatch_knowledge_update(
             runtime.redis,
             outcome.invalidate_workspace_id,
         )
-    dispatcher = TaskDispatcher(runtime=runtime)
+    dispatcher = TaskDispatcher(runtime=runtime, classify_preparation_errors=True)
     graph_dispatch_failed = False
-    reparse_dispatch_failed = False
+    reparse_ok = await dispatch_reparse_snapshots(runtime, dispatcher, outcome)
+    reparse_failed = not reparse_ok or outcome.missing_sources > 0
     if outcome.wiki_backfill_required:
         from ...rag.wiki.config import (
             BACKFILL_REGISTERED_HEADER,
             BACKFILL_TASK,
-            BATCH_TASK,
-            MAP_QUEUE,
             WIKI_QUEUE,
         )
         from ...rag.wiki.diagnostics import diagnostic_json, exception_details
         from ...services.wiki.backfill import confirm_batch_trigger, record_backfill_publish_failure
         from ...services.wiki.runtime import transaction
 
+        batch_sent = False
         try:
             if runtime.settings.wiki_batch_enabled(knowledge_id):
-                await dispatcher.send(
-                    BATCH_TASK, kwargs={"kb_id": str(knowledge_id)}, queue=MAP_QUEUE,
-                    task_id=outcome.wiki_backfill_task_id,
-                    countdown=runtime.settings.kb_wiki_batch_delay_seconds,
+                from ...services.wiki.wakeup import wake_batch
+
+                batch_sent = await asyncio.to_thread(
+                    wake_batch, runtime, knowledge_id, outcome.wiki_backfill_task_id
                 )
             else:
                 await dispatcher.send(BACKFILL_TASK, kwargs={
@@ -489,7 +519,7 @@ async def dispatch_knowledge_update(
                     diagnostic_json(exception_details(state_exc)),
                 )
             raise KnowledgeError.from_code("KB_WIKI_BACKFILL_DISPATCH_FAILED") from exc
-        if runtime.settings.wiki_batch_enabled(knowledge_id):
+        if batch_sent:
             await asyncio.to_thread(
                 transaction, runtime, confirm_batch_trigger,
                 knowledge_id, outcome.wiki_backfill_task_id,
@@ -508,50 +538,28 @@ async def dispatch_knowledge_update(
                 "Failed to dispatch graph transition knowledge_id=%s",
                 knowledge_id,
             )
-    if outcome.reparse_required:
-        try:
-            async with runtime.database.async_session() as db:
-                snapshots, skipped = await load_reparse_snapshots(db, knowledge_id)
-            await dispatch_reparse_snapshots(
-                await runtime.redis.client(),
-                dispatcher,
-                snapshots,
-                skipped=skipped,
-            )
-        except Exception:
-            reparse_dispatch_failed = True
-            logger.exception(
-                "Failed to dispatch reparse tasks knowledge_id=%s",
-                knowledge_id,
-            )
-    message = "The knowledge base information has been successfully updated"
-    if graph_dispatch_failed or reparse_dispatch_failed:
-        from ..error_handlers import request_locale
+    from ..error_handlers import request_locale
 
-        notices = {
-            (True, False): (
-                "配置已保存，图谱任务派发未完成，请查看文档处理状态。",
-                "The configuration was saved, but graph task dispatch was not completed. "
-                "Check document processing status.",
-            ),
-            (False, True): (
-                "配置已保存，文档重解析任务派发未完成，请查看文档处理状态。",
-                "The configuration was saved, but document reprocessing task dispatch was not "
-                "completed. Check document processing status.",
-            ),
-            (True, True): (
-                "配置已保存，图谱和文档重解析任务派发未完成，请查看文档处理状态。",
-                "The configuration was saved, but graph and document reprocessing task dispatch "
-                "was not completed. Check document processing status.",
-            ),
-        }
-        message = notices[(graph_dispatch_failed, reparse_dispatch_failed)][
-            1 if request_locale(request) == "en" else 0
-        ]
-    return message
+    en = request_locale(request) == "en"
+    if reparse_failed:
+        tasks = ("graph and " if graph_dispatch_failed else "") + "document reprocessing"
+        tasks_zh = "图谱和文档重解析" if graph_dispatch_failed else "文档重解析"
+        return (
+            f"The configuration was saved, but {tasks} task dispatch was not completed. "
+            "Check document processing status."
+            if en else f"配置已保存，{tasks_zh}任务派发未完成，请查看文档处理状态。"
+        )
+    if graph_dispatch_failed:
+        return ("Configuration saved. Graph dispatch failed." if en
+                else "配置已保存，图谱任务派发未完成，请查看文档处理状态。")
+    return "The knowledge base information has been successfully updated"
 
 
-@router.delete("/{knowledge_id}", response_model=SuccessEnvelope[None])
+@router.delete(
+    "/{knowledge_id}",
+    response_model=SuccessEnvelope[None],
+    dependencies=[Depends(require_knowledge_action("delete"))],
+)
 async def delete_knowledge(
     request: Request,
     knowledge_id: uuid.UUID,
@@ -563,6 +571,7 @@ async def delete_knowledge(
             db,
             knowledge_id,
             principal,
+            allow_qa=supports_qa_libraries(request),
         )
     if outcome.invalidate_workspace_id is not None:
         await knowledge_service.invalidate_storage_type_cache(
@@ -578,6 +587,7 @@ async def delete_knowledge(
 @router.get(
     "/{knowledge_id}/knowledge_graph",
     response_model=SuccessEnvelope[dict[str, Any]],
+    dependencies=[Depends(KNOWLEDGE_READ)],
 )
 async def get_knowledge_graph(
     request: Request,
@@ -593,7 +603,10 @@ async def get_knowledge_graph(
     try:
         pipeline = resolve_graph_pipeline(snapshot.parser_config)
         store = (
-            GraphElasticsearchStore(await runtime.elasticsearch.client())
+            GraphElasticsearchStore(
+                await runtime.elasticsearch.client(),
+                excluded_documents=await deleting_sources(runtime, [knowledge_id]),
+            )
             if pipeline is GraphPipeline.EVIDENCE
             else None
         )
@@ -610,6 +623,7 @@ async def get_knowledge_graph(
 @router.delete(
     "/{knowledge_id}/knowledge_graph",
     response_model=SuccessEnvelope[dict[str, str]],
+    dependencies=[Depends(require_knowledge_action("rebuild_graph"))],
 )
 async def delete_knowledge_graph(
     request: Request,
@@ -633,6 +647,7 @@ async def delete_knowledge_graph(
 @router.post(
     "/{knowledge_id}/knowledge_graph",
     response_model=SuccessEnvelope[dict[str, str]],
+    dependencies=[Depends(require_knowledge_action("rebuild_graph"))],
 )
 async def rebuild_knowledge_graph(
     request: Request,
@@ -686,7 +701,11 @@ async def rebuild_knowledge_graph(
     )
 
 
-@router.post("/{knowledge_id}/sync", response_model=SuccessEnvelope[dict[str, str]])
+@router.post(
+    "/{knowledge_id}/sync",
+    response_model=SuccessEnvelope[dict[str, str]],
+    dependencies=[Depends(require_knowledge_action("sync"))],
+)
 async def sync_knowledge(
     request: Request,
     knowledge_id: uuid.UUID,
@@ -711,7 +730,10 @@ async def sync_knowledge(
     )
 
 
-@router.get("/{kb_id}/qa/export")
+@router.get(
+    "/{kb_id}/qa/export",
+    dependencies=[Depends(require_knowledge_action("export"))],
+)
 async def export_knowledge_qa_csv(
     kb_id: uuid.UUID,
     principal: Annotated[Principal, Depends(get_principal)],
@@ -722,7 +744,7 @@ async def export_knowledge_qa_csv(
         if knowledge is None:
             raise knowledge_service._not_found()
         filename = make_qa_export_filename(knowledge.name)
-    path = await write_knowledge_csv(await runtime.elasticsearch.client(), kb_id)
+    path = await write_knowledge_csv(runtime, kb_id)
     return StreamingResponse(
         iter_export_file(path),
         media_type="text/csv; charset=utf-8",
@@ -731,7 +753,10 @@ async def export_knowledge_qa_csv(
     )
 
 
-@router.post("/{kb_id}/batch-download")
+@router.post(
+    "/{kb_id}/batch-download",
+    dependencies=[Depends(require_knowledge_action("export"))],
+)
 async def kb_batch_download(
     kb_id: uuid.UUID,
     principal: Annotated[Principal, Depends(get_principal)],
@@ -749,6 +774,7 @@ async def kb_batch_download(
             select(File).where(
                 File.kb_id == kb_id,
                 File.file_role == FILE_ROLE_SOURCE,
+                visible_file(),
                 File.file_key.is_not(None),
                 File.file_key != "",
             )
@@ -759,13 +785,12 @@ async def kb_batch_download(
         specs = [await file_service.get_qa_export_spec(db, file) for file in files]
         snapshots = [file_service.stored_file_snapshot(file) for file in files]
         knowledge_name = knowledge.name
-    client = await runtime.elasticsearch.client()
     qa_exports = {}
     for file, spec in zip(snapshots, specs, strict=True):
         if spec is None:
             continue
         result = await write_document_export(
-            client,
+            runtime,
             spec.kb_id,
             spec.document_id,
             spec.file_ext,

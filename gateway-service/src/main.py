@@ -20,6 +20,7 @@ from fastapi import FastAPI
 from memorybear_grpc.client import ChannelPool
 from observability_core.logging import setup_logging
 from observability_core.middleware import TraceIdMiddleware
+from observability_core.p0 import install_p0
 from observability_core.request_logging import RequestLoggingMiddleware
 
 from src import config
@@ -181,12 +182,20 @@ async def lifespan(app: FastAPI):
 
 setup_logging(
     service_name="gateway-service",
+    otel=True,
     level=config.settings.gateway_log_level,
     log_format=config.settings.gateway_log_format,
 )
 
 app = FastAPI(title="gateway-service", lifespan=lifespan)
-app.include_router(router)
+
+
+async def _ready() -> bool:
+    if getattr(app.state, "gateway_deps", None) is None or gredis.redis is None:
+        return False
+    return bool(await gredis.redis.ping())
+
+
 app.add_middleware(GatewayMiddleware, deps_getter=get_deps)
 # Enterprise build: CORS (outermost) -> License -> GatewayMiddleware.
 # Community build: enterprise_ext is absent and this is a no-op.
@@ -195,3 +204,6 @@ install_enterprise_middlewares(app)
 # RequestLoggingMiddleware sits directly inside it so completion records see it.
 app.add_middleware(RequestLoggingMiddleware, service_name="gateway-service")
 app.add_middleware(TraceIdMiddleware)
+# Measure middleware rejections too, and register probes before the catch-all.
+install_p0(app, service_name="gateway-service", readiness=_ready)
+app.include_router(router)

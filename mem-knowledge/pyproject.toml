@@ -26,6 +26,7 @@ dependencies = [
     "json-repair==0.53.0",
     "lxml>=6,<7",
     "markdown==3.8",
+    "mem-permission",
     "mem-storage-core",
     "memorybear-grpc",
     "observability-core",
@@ -45,6 +46,7 @@ dependencies = [
     "tika==3.1.0",
     "tiktoken>=0.12,<1",
     "uvicorn[standard]>=0.37,<1",
+    "webencodings>=0.5.1,<1",
     "xlrd>=2.0,<3",
     "xxhash>=3.5,<5",
     "jieba==0.42.1",
@@ -63,6 +65,7 @@ dev = [
 error-core = { path = "../packages/error-core", editable = true }
 redbear-model = { path = "../packages/redbear-model", editable = true }
 memorybear-grpc = { path = "../packages/memorybear-grpc", editable = true }
+mem-permission = { path = "../packages/permission-core", editable = true }
 mem-storage-core = { path = "../packages/storage-core", editable = true }
 auth-sdk = { path = "../packages/auth-sdk", editable = true }
 observability-core = { path = "../packages/observability-core", editable = true }

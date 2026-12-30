@@ -1,9 +1,3 @@
-/*
- * @Author: ZhaoYing 
- * @Date: 2026-02-03 17:00:12 
- * @Last Modified by: ZhaoYing
- * @Last Modified time: 2026-10-30 16:44:08
- */
 /**
  * Forgetting Engine Configuration Page
  * Configures memory forgetting curve parameters
@@ -23,6 +17,7 @@ import SwitchFormItem from '@/components/FormItem/SwitchFormItem'
 import RbSlider from '@/components/RbSlider';
 import DescWrapper from '@/components/FormItem/DescWrapper'
 import { useI18n } from '@/store/locale'
+import { usePermission } from '@/hooks/usePermission'
 
 /**
  * Configuration field definitions
@@ -105,6 +100,7 @@ const configList = [
  */
 const ForgettingEngine: React.FC = () => {
   const { t } = useTranslation();
+  const { hasAction } = usePermission();
   const { id } = useParams();
   const [configData, setConfigData] = useState<ConfigForm>({} as ConfigForm);
   const [form] = Form.useForm<ConfigForm>();
@@ -135,7 +131,7 @@ const ForgettingEngine: React.FC = () => {
           offset: Number(response.offset || 0),
         }
         setConfigData(initialValues);
-        setIsDefault(response.is_default)
+        setIsDefault(response.is_default || !hasAction('business.memory:update_config'))
         form.setFieldsValue(initialValues);
       })
       .catch(() => {
@@ -195,12 +191,13 @@ const ForgettingEngine: React.FC = () => {
                       title={t(`forgettingEngine.${config.key}`)}
                       name={config.name}
                       desc={config.type && <span>{t(`forgettingEngine.type`)}: {config.type}</span>}
-                      className="rb:bg-[#F6F6F6] rb:rounded-xl rb:p-3!"
+                      disabled={isDefault}
+                      className="rb:bg-gray-100 rb:rounded-xl rb:p-3!"
                     />
                   )
                 }
                 return (
-                  <div key={config.key} className="rb:bg-[#F6F6F6] rb:rounded-xl rb:p-3">
+                  <div key={config.key} className="rb:bg-gray-100 rb:rounded-xl rb:p-3">
                     <Flex align="center" gap={4} className="rb:text-[14px] rb:font-medium rb:leading-5 rb:mb-2">
                       {t(`forgettingEngine.${config.key}`)}
                       {!config.hiddenDesc && <Tooltip title={t(`forgettingEngine.${config.key}Desc`)}>
@@ -223,7 +220,7 @@ const ForgettingEngine: React.FC = () => {
                           min={config.range?.[0] || 0}
                           step={config.step ?? 0.01}
                           isInput={true}
-                          prefix={<span className="rb:text-[#5B6167]">{t('emotionEngine.currentValue')}:</span>}
+                          prefix={<span className="rb:text-gray-600">{t('emotionEngine.currentValue')}:</span>}
                           inputClassName="rb:w-[155px]!"
                           classNames={isDefault ? { track: 'rb:bg-[#155EEF]! rb:opacity-65' } : {}}
                         />

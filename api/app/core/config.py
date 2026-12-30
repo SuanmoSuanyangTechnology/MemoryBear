@@ -1,6 +1,6 @@
 import os
 from pathlib import Path
-from typing import Annotated, Optional
+from typing import Annotated, Literal, Optional
 
 from dotenv import load_dotenv
 from pydantic import Field, TypeAdapter
@@ -71,6 +71,11 @@ class Settings:
     # cloud: SaaS 云服务版（全功能，按量计费）
     # enterprise: 企业私有化版（License 控制）
     DEPLOYMENT_MODE: str = os.getenv("DEPLOYMENT_MODE", "community")
+    # 旧企业入口只传 EDITION。仅模型兼容逻辑使用此回退，保留其他业务原有默认值。
+    MODEL_DEPLOYMENT_MODE: str = (
+        "enterprise" if "DEPLOYMENT_MODE" not in os.environ and os.getenv("EDITION") == "enterprise"
+        else DEPLOYMENT_MODE
+    )
 
     # License 配置（企业版）
     LICENSE_FILE: str = os.getenv("LICENSE_FILE", "/etc/app/license.json")
@@ -89,6 +94,9 @@ class Settings:
     DASHSCOPE_API_KEY: str = os.getenv("DASHSCOPE_API_KEY", "")
 
     # Speed Bear Service Configuration
+    SPEEDBEAR_LOCAL_CHANNELS_ENABLED: bool = os.getenv(
+        "SPEEDBEAR_LOCAL_CHANNELS_ENABLED", "false"
+    ).lower() in {"true", "1", "yes", "on", "t", "y"}
     SPEEDBEAR_BASE_URL: str = os.getenv("SPEEDBEAR_BASE_URL", "https://testspeedbear.redbearai.com")
     SPEEDBEAR_AUTH_KEY: str = os.getenv("SPEEDBEAR_AUTH_KEY", "")
     SPEEDBEAR_TIMEOUT: float = float(os.getenv("SPEEDBEAR_TIMEOUT", "30"))
@@ -162,6 +170,9 @@ class Settings:
     DB_POOL_RECYCLE: int = int(os.getenv("DB_POOL_RECYCLE", "1800"))
     DB_POOL_TIMEOUT: int = int(os.getenv("DB_POOL_TIMEOUT", "30"))
     DB_POOL_PRE_PING: bool = os.getenv("DB_POOL_PRE_PING", "true").lower() == "true"
+    # 同步连接池会话级超时（毫秒）：statement_timeout 限制单条语句，lock_timeout 限制等锁。
+    DB_STATEMENT_TIMEOUT_MS: int = int(os.getenv("DB_STATEMENT_TIMEOUT_MS", "60000"))
+    DB_LOCK_TIMEOUT_MS: int = int(os.getenv("DB_LOCK_TIMEOUT_MS", "15000"))
 
     # 多 Agent 流式请求并发闸门（单进程）：超出上限的请求排队等待，避免同时占满 DB 连接池。
     # 一个请求在准备阶段会同时持有共享 session 连接并另开独立连接，峰值远大于 1，
@@ -310,6 +321,7 @@ class Settings:
     )
 
     # Independent model service routing（/api/models* 前缀代理；无开关：服务不可用即 fail-fast）
+    MODEL_SPEECH_INTERNAL_TOKEN: str = os.getenv("MODEL_SPEECH_INTERNAL_TOKEN", "")
     MODEL_SERVICE_BASE_URL: str = os.getenv("MODEL_SERVICE_BASE_URL", "http://127.0.0.1:8080")
     MODEL_SERVICE_CONNECT_TIMEOUT_SECONDS: float = float(
         os.getenv("MODEL_SERVICE_CONNECT_TIMEOUT_SECONDS", "5")
@@ -317,8 +329,10 @@ class Settings:
     MODEL_SERVICE_POOL_TIMEOUT_SECONDS: float = float(
         os.getenv("MODEL_SERVICE_POOL_TIMEOUT_SECONDS", "5")
     )
+    # 工作空间模型选择聚合校验：单模型探活最坏 130s（connect 10 + read 120），
+    # 服务侧聚合 deadline 140s，管理面读预算须覆盖整响应留余量。
     MODEL_SERVICE_READ_TIMEOUT_SECONDS: float = float(
-        os.getenv("MODEL_SERVICE_READ_TIMEOUT_SECONDS", "120")
+        os.getenv("MODEL_SERVICE_READ_TIMEOUT_SECONDS", "150")
     )
     MODEL_SERVICE_WRITE_TIMEOUT_SECONDS: float = float(
         os.getenv("MODEL_SERVICE_WRITE_TIMEOUT_SECONDS", "60")
@@ -399,7 +413,8 @@ class Settings:
         0.1, float(os.getenv("EXTRACT_PRUNING_REQUEST_TIMEOUT_SECONDS", "60"))
     )
 
-    # Fast Write emotion BERT
+    # Dedicated GPUStack emotion prediction URL.
+    FAST_WRITE_EMOTION_URL: str = os.getenv("FAST_WRITE_EMOTION_URL", "")
     FAST_WRITE_EMOTION_MODEL: str = os.getenv("FAST_WRITE_EMOTION_MODEL", "")
     FAST_WRITE_EMOTION_API_KEY: str = os.getenv("FAST_WRITE_EMOTION_API_KEY", "")
     # HTTPX 网络阶段超时；业务总耗时由调用方单独限制。
@@ -467,10 +482,6 @@ class Settings:
     # 模型凭据加密（model_channels 信封主密钥；base64 32B，spec §8.1）
     MODEL_CREDENTIALS_KEY: str = os.getenv("MODEL_CREDENTIALS_KEY", "")
 
-    # 渠道解析开关：off=纯旧路径 / prefer=v2 优先+旧兜底 / only=纯 v2
-    # （off 档含 speedbear 绑定表旧读分支；开关与旧读路径退役推迟到 Task 19 旧表删除时评估）
-    MODEL_CHANNEL_RESOLUTION: str = os.getenv("MODEL_CHANNEL_RESOLUTION", "prefer")
-
     # JWT Token Configuration
     # No default: a public fallback would let anyone sign tokens for known user ids.
     SECRET_KEY: str = _require_secret_key(os.getenv("SECRET_KEY"))
@@ -491,6 +502,16 @@ class Settings:
     MAX_CHUNK_BATCH_SIZE: int = int(os.getenv("MAX_CHUNK_BATCH_SIZE", "8"))
     FILE_PATH: str = os.getenv("FILE_PATH", "/files")
     FILE_URL_EXPIRES: int = int(os.getenv("FILE_URL_EXPIRES", "3600"))
+    FILE_INFO_ALLOW_PRIVATE_NETWORKS: bool = os.getenv(
+        "FILE_INFO_ALLOW_PRIVATE_NETWORKS", "false"
+    ).lower() in {"true", "1", "yes", "on"}
+    FILE_INFO_MAX_RESPONSE_BYTES: int = int(
+        os.getenv("FILE_INFO_MAX_RESPONSE_BYTES", str(10 * 1024 * 1024))
+    )
+    FILE_INFO_TOTAL_TIMEOUT_SECONDS: float = float(
+        os.getenv("FILE_INFO_TOTAL_TIMEOUT_SECONDS", "10")
+    )
+    FILE_INFO_MAX_REDIRECTS: int = int(os.getenv("FILE_INFO_MAX_REDIRECTS", "5"))
 
     # Skill Package（Agent Skills 标准包导入）
     SKILL_PACKAGE_INLINE_LIMIT: int = int(os.getenv("SKILL_PACKAGE_INLINE_LIMIT", str(2 * 1024 * 1024)))  # 单文件超限走对象存储
@@ -735,6 +756,9 @@ class Settings:
         Annotated[int, Field(ge=0, le=59, description="expired end user scan cron minute [0, 59]")]
     ).validate_python(int(os.getenv("EXPIRED_END_USER_SCAN_MINUTE", "0")))
 
+    DASHBOARD_IMPLICIT_EMOTIONS_TARGET: Literal["api", "paused", "jobs"] = TypeAdapter(
+        Literal["api", "paused", "jobs"]
+    ).validate_python(os.getenv("DASHBOARD_IMPLICIT_EMOTIONS_TARGET", "jobs"))
     IMPLICIT_EMOTIONS_UPDATE_HOUR: int = int(os.getenv("IMPLICIT_EMOTIONS_UPDATE_HOUR", "2"))
     # implicit_emotions_update: 每天几分执行（分钟，0-59）
     IMPLICIT_EMOTIONS_UPDATE_MINUTE: int = int(os.getenv("IMPLICIT_EMOTIONS_UPDATE_MINUTE", "0"))  

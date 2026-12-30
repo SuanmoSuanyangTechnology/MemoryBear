@@ -10,6 +10,7 @@ import clsx from 'clsx';
 
 import type { Memory } from '@/views/MemoryManagement/types'
 import Tag from '@/components/Tag'
+import { useUser } from '@/store/user'
 
 interface ActiveMemoryConfigProps {
   /** 当前激活的记忆配置数据 */
@@ -26,8 +27,9 @@ const ActiveMemoryConfig: FC<ActiveMemoryConfigProps> = ({
   className,
 }) => {
   const { t } = useTranslation()
+  const { storageType } = useUser()
 
-  if (!activeMemoryConfig) return null
+  if (storageType !== 'neo4j' || !activeMemoryConfig) return null
 
   return (
     <div className={clsx({

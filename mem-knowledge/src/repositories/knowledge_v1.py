@@ -166,7 +166,9 @@ async def list_knowledges(
     if "Folder" in exclude_types:
         stmt = stmt.where(Knowledge.type != "Folder")
     if "document" in exclude_types:
-        stmt = stmt.where(Knowledge.type == "Folder")
+        stmt = stmt.where(source.type.in_(("Folder", "QA")))
+    if "qa" in exclude_types:
+        stmt = stmt.where(source.type.is_distinct_from("QA"))
     if not is_shared:
         if parent_id == workspace_id:
             stmt = stmt.where(root_filter(workspace_id))

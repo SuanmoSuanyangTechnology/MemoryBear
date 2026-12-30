@@ -134,8 +134,7 @@ class WorkflowConfigRepository:
                 existing.triggers = triggers
             if features is not None:
                 existing.features = features
-            self.db.commit()
-            self.db.refresh(existing)
+            self.db.flush()
             return existing
         else:
             # Create a new config
@@ -151,8 +150,7 @@ class WorkflowConfigRepository:
                 workflow_type=workflow_type
             )
             self.db.add(config)
-            self.db.commit()
-            self.db.refresh(config)
+            self.db.flush()
             return config
 
     def update_trigger_runtime(

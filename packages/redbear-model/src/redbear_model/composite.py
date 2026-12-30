@@ -38,6 +38,7 @@ from .errors import CredentialDecryptError, NoAvailableChannelError
 from .resolver import (
     build_resolved_from_channel,
     match_channel_candidates,
+    match_platform_speedbear_channels,
     order_channel_candidates,
 )
 
@@ -77,14 +78,25 @@ def composite_candidate_chain(
     此处显式跳过以省一次匹配。
     """
     chain: list[CompositeCandidate] = []
+    by_id = {ch.id: ch for ch in channel_pool}
+    explicit = composite.bound_group
     for member in members:
         if not _member_accessible(member.config, tenant_id):
             continue
-        candidates = match_channel_candidates(
-            member.config,
-            channel_pool,
-            model_name=member.model_name,
-        )
+        config = member.config
+        if explicit and config.provider is ModelProvider.SPEEDBEAR and config.custom_channel_id is None:
+            candidates = match_platform_speedbear_channels(channel_pool)
+            # 前面的成员仍可先执行，不能跳过缺失、撤销或归属不明的平台绑定。
+            if len(candidates) != 1 or "revoked" in candidates[0].extra:
+                break
+        else:
+            pool = channel_pool
+            if config.custom_channel_id is not None:
+                bound = by_id.get(config.custom_channel_id)
+                if bound is None:
+                    continue
+                pool = [bound]
+            candidates = match_channel_candidates(config, pool, model_name=member.model_name)
         if not candidates:
             continue
         for channel in order_channel_candidates(
@@ -135,6 +147,8 @@ def resolve_composite_head(
                 cipher=cipher,
             )
         except CredentialDecryptError as exc:
+            if candidate.channel.source == "platform" and composite.bound_group:
+                raise
             logger.warning(
                 "composite %s member %s channel %s credential decrypt failed: %s",
                 composite.model_config_id,

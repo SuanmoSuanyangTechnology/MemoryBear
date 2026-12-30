@@ -205,10 +205,7 @@ async def load_memory_config_async(runtime, config_id, workspace_id, tenant_id, 
             f"Configuration not found: config_id={config_id}", config_id=config_id, workspace_id=workspace_id
         )
     models = ModelConfigRepository(runtime.postgres)
-    preset = await models.default_model_preset() if workspace["is_default_config"] else None
-    effective_models = _effective_workspace_models(
-        SimpleNamespace(**workspace), SimpleNamespace(**preset) if preset else None
-    )
+    effective_models = _effective_workspace_models(SimpleNamespace(**workspace), None)
     model_results = await _validate_models_batch_async(
         models, effective_models, tenant_id, config_id, workspace_id
     )
@@ -238,22 +235,13 @@ async def load_memory_config_async(runtime, config_id, workspace_id, tenant_id, 
     return config, model_views
 
 
-def _effective_workspace_models(workspace, preset) -> dict:
+def _effective_workspace_models(workspace, preset=None) -> dict:
     """Return the model IDs a workspace should resolve at runtime.
 
-    Default-config workspaces follow the singleton ``WorkspaceDefaultModelPreset``
-    (their own columns are only a copy). Other workspaces use their own columns.
-    Falls back to the workspace's own columns when the preset is missing.
+    Runtime reads the workspace's frozen snapshot columns; the legacy global
+    preset is never re-resolved dynamically.
     """
-    if workspace.is_default_config and preset is not None:
-        return {
-            "llm": preset.llm_model_config_id,
-            "embedding": preset.embedding_model_config_id,
-            "rerank": preset.rerank_model_config_id,
-            "vision": preset.vision_model_config_id,
-            "audio": preset.audio_model_config_id,
-            "video": preset.video_model_config_id,
-        }
+    _ = preset
     return {
         "llm": workspace.llm,
         "embedding": workspace.embedding,

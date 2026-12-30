@@ -32,6 +32,12 @@ from pydantic import ValidationError as PydanticValidationError
 from sqlalchemy.orm import Session
 from starlette.responses import JSONResponse
 
+from mem_permission.enforcement import (
+    exempt,
+    require_tenant_menu,
+    require_tenant_tab,
+)
+
 from ...db import detach_instances, get_async_db_context, get_db_context
 from ...errors import BizCode, BusinessException, ResourceNotFoundException
 from ...guards.workspace_access import require_workspace_access
@@ -44,6 +50,7 @@ from ...models import (
     ModelConfig,
     Workspace,
 )
+from ...permission_runtime import PermissionDb, application_write_guard, get_permission_user
 from ...schemas.app_schema import (
     AppChatRequest,
     MessageFavoriteResponse,
@@ -65,6 +72,7 @@ from ...schemas.conversation_schema import (
 from ...services.agent_config_helper import enrich_agent_config
 from ...services.app_chat_service import assert_not_opening_statement
 from ...services.app_service import AppService
+from ...services.asset_release_resolver import AssetReleaseResolver
 from ...services.chat_use_case import (
     chat_complete,
     chat_stream,
@@ -81,6 +89,7 @@ from ...services.message_feedback_service import FavoriteService, FeedbackServic
 from ...services.message_report_service import ReportService
 from ...services.multi_agent_service import MultiAgentService
 from ...services.workflow_service import WorkflowService
+from ...services.workspace_service import get_workspace_storage_type_without_auth_async
 from ...utils.app_config_utils import agent_config_4_app_release
 from ...utils.datetime_utils import to_timestamp_ms
 from ...utils.sse_stream import sse_response
@@ -102,8 +111,12 @@ Caller = Annotated[Principal, Depends(get_principal)]
 # ==================== Manager face ====================
 
 
-@router.post("/{app_id}/messages/{message_id}/regenerate", summary="重新生成回复",
-             response_model=ApiResponse)
+@router.post(
+    "/{app_id}/messages/{message_id}/regenerate",
+    summary="重新生成回复",
+    response_model=ApiResponse,
+    dependencies=[Depends(require_tenant_menu("business.application", resource_guard="application"))],
+)
 async def regenerate_message(
     app_id: UUID,
     message_id: UUID,
@@ -218,6 +231,10 @@ async def regenerate_message(
             )
         return success(data=WorkflowRegenerateResponse(**result))
 
+    # Resolve once before the stream starts for both Agent and supervisor prompts.
+    async with get_async_db_context() as adb:
+        storage_type = await get_workspace_storage_type_without_auth_async(adb, workspace_id)
+
     # ---- multi-agent cluster branch (MULTI_AGENT) ----
     # Reruns through the orchestrator (keeping supervisor routing / sub-agent
     # orchestration); version management aligns with Agent apps. Cluster messages
@@ -235,6 +252,7 @@ async def regenerate_message(
                             variables=payload.variables,
                             web_search=payload.web_search,
                             memory=payload.memory,
+                            storage_type=storage_type,
                             # Same as Agent: thinking is decided solely by the
                             # config's deep_thinking flag
                             thinking=True,
@@ -251,6 +269,7 @@ async def regenerate_message(
                 variables=payload.variables,
                 web_search=payload.web_search,
                 memory=payload.memory,
+                storage_type=storage_type,
                 thinking=True,
             )
         return success(data=RegenerateResponse(**result))
@@ -262,6 +281,7 @@ async def regenerate_message(
                 async for event in svc.regenerate_stream(
                         message_id=message_id,
                         agent_config=agent_cfg,
+                        storage_type=storage_type,
                         model_config=model_config,
                         workspace_id=workspace_id,
                         user_id=str(principal.actor_id),
@@ -275,6 +295,7 @@ async def regenerate_message(
         result = await AgentRunService(db).regenerate(
             message_id=message_id,
             agent_config=agent_cfg,
+            storage_type=storage_type,
             model_config=model_config,
             workspace_id=workspace_id,
             user_id=str(principal.actor_id),
@@ -287,6 +308,7 @@ async def regenerate_message(
     "/{app_id}/messages/{message_id}/switch-version/{version}/branch",
     summary="切换版本并返回该分支完整对话链（含节点明细）",
     response_model=ApiResponse,
+    dependencies=[Depends(require_tenant_menu("business.application", resource_guard="application"))],
 )
 def switch_message_version_with_branch(
     app_id: UUID,
@@ -310,8 +332,12 @@ def switch_message_version_with_branch(
     return success(data=branch, msg="消息版本切换成功")
 
 
-@router.get("/{app_id}/messages/{message_id}/versions", summary="获取消息的所有版本",
-            response_model=ApiResponse)
+@router.get(
+    "/{app_id}/messages/{message_id}/versions",
+    summary="获取消息的所有版本",
+    response_model=ApiResponse,
+    dependencies=[Depends(require_tenant_menu("business.application", resource_guard="application"))],
+)
 def list_message_versions(
     app_id: UUID,
     message_id: UUID,
@@ -324,8 +350,12 @@ def list_message_versions(
     return success(data=[MessageVersion(**v) for v in versions])
 
 
-@router.post("/{app_id}/messages/{message_id}/feedback", summary="提交消息反馈",
-             response_model=ApiResponse)
+@router.post(
+    "/{app_id}/messages/{message_id}/feedback",
+    summary="提交消息反馈",
+    response_model=ApiResponse,
+    dependencies=[Depends(require_tenant_menu("business.application", resource_guard="application"))],
+)
 def submit_message_feedback(
     app_id: UUID,
     message_id: UUID,
@@ -351,8 +381,12 @@ def submit_message_feedback(
     return success(data=MessageFeedbackResponse(**result), msg="反馈提交成功")
 
 
-@router.post("/{app_id}/messages/{message_id}/favorite", summary="收藏/取消收藏消息",
-             response_model=ApiResponse)
+@router.post(
+    "/{app_id}/messages/{message_id}/favorite",
+    summary="收藏/取消收藏消息",
+    response_model=ApiResponse,
+    dependencies=[Depends(require_tenant_menu("business.application", resource_guard="application"))],
+)
 def toggle_message_favorite(
     app_id: UUID,
     message_id: UUID,
@@ -375,8 +409,12 @@ def toggle_message_favorite(
     return success(data=MessageFavoriteResponse(**result))
 
 
-@router.get("/{app_id}/messages/{message_id}/feedback", summary="获取用户对消息的反馈",
-            response_model=ApiResponse)
+@router.get(
+    "/{app_id}/messages/{message_id}/feedback",
+    summary="获取用户对消息的反馈",
+    response_model=ApiResponse,
+    dependencies=[Depends(require_tenant_menu("business.application", resource_guard="application"))],
+)
 def get_user_feedback(
     app_id: UUID,
     message_id: UUID,
@@ -390,8 +428,12 @@ def get_user_feedback(
     return success(data=result)
 
 
-@router.post("/{app_id}/messages/{message_id}/report", summary="举报消息",
-             response_model=ApiResponse)
+@router.post(
+    "/{app_id}/messages/{message_id}/report",
+    summary="举报消息",
+    response_model=ApiResponse,
+    dependencies=[Depends(require_tenant_menu("business.application", resource_guard="application"))],
+)
 def report_message(
     app_id: UUID,
     message_id: UUID,
@@ -421,13 +463,25 @@ def report_message(
 
 
 @router.get("/enums/message_report_types", summary="获取举报类型枚举", response_model=ApiResponse)
+@exempt("枚举字典：老单体路由不带守卫，不读业务数据，不属菜单权限")
 def get_message_report_types():
     """Report-type enum; the host route carries no guard and stays unguarded."""
 
     return success(data=MessageReportType.get_all_types_with_labels(), msg="获取举报类型成功")
 
 
-@router.delete("/{app_id}/messages/{message_id}", summary="删除消息", response_model=ApiResponse)
+async def _require_message_write(request: Request, db: PermissionDb, user=Depends(get_permission_user)):
+    await application_write_guard(request, user, db)
+    await db.rollback()
+
+
+@router.delete(
+    "/{app_id}/messages/{message_id}",
+    summary="删除消息",
+    response_model=ApiResponse,
+    dependencies=[Depends(_require_message_write)],
+)
+@exempt("删除会话消息没有对应按钮，保留空间访问和应用写入校验")
 def delete_message(
     app_id: UUID,
     message_id: UUID,
@@ -443,7 +497,18 @@ def delete_message(
 # ==================== Report moderation (operations) ====================
 
 
-@router.get("/messages/reports", summary="获取举报列表（待审核）", response_model=ApiResponse)
+@router.get(
+    "/messages/reports",
+    summary="获取举报列表（待审核）",
+    response_model=ApiResponse,
+    dependencies=[
+        Depends(
+            require_tenant_tab(
+                "business.application", "log_annotation", resource_guard="workspace_member"
+            )
+        )
+    ],
+)
 def get_reports_for_review(
     workspace_id: WorkspaceId,
     db: DbSession,
@@ -481,7 +546,12 @@ def get_reports_for_review(
     return success(data=PageData(page=meta, items=items))
 
 
-@router.post("/reports/{report_id}/review", summary="审核举报", response_model=ApiResponse)
+@router.post(
+    "/reports/{report_id}/review",
+    summary="审核举报",
+    response_model=ApiResponse,
+)
+@exempt("会话回复举报审核：当前没有对应按钮权限，不限制按钮权限")
 def review_report(
     report_id: UUID,
     payload: ReportReviewRequest,
@@ -501,7 +571,18 @@ def review_report(
     return success(data=result)
 
 
-@router.get("/messages/reports/statistics", summary="获取举报统计", response_model=ApiResponse)
+@router.get(
+    "/messages/reports/statistics",
+    summary="获取举报统计",
+    response_model=ApiResponse,
+    dependencies=[
+        Depends(
+            require_tenant_tab(
+                "business.application", "log_annotation", resource_guard="workspace_member"
+            )
+        )
+    ],
+)
 def get_reports_statistics(
     workspace_id: WorkspaceId,
     db: DbSession,
@@ -675,14 +756,14 @@ def v1_get_app_variables(
     principal: Caller,
     db: DbSession,
 ):
-    """Variable definitions of the key's bound app (current release snapshot)."""
+    """Variable definitions of the key's bound app at its resolved release."""
 
-    app_id = _require_app_id(_resolve_v1_app(request, db, principal))
+    app_id = _require_app_id(_resolve_v1_app(request, db, principal, write=False))
     workspace_id = principal.workspace_id
 
-    app_service = AppService(db)
-    app_service.get_app(app_id, workspace_id)
-    release = app_service.get_current_release(app_id=app_id, workspace_id=workspace_id)
+    release = AssetReleaseResolver(db).resolve_release(
+        app_id=app_id, workspace_id=workspace_id
+    )
     if not release:
         raise BusinessException("应用未发布，不可用", BizCode.APP_NOT_PUBLISHED)
 
@@ -700,7 +781,7 @@ def v1_list_conversations(
 ):
     """Conversation list of one external end-user under the key's bound app."""
 
-    app_id = _resolve_v1_app(request, db, principal)
+    app_id = _resolve_v1_app(request, db, principal, write=False)
 
     result = ConversationService(db).list_v1_conversations(
         app_id=app_id,
@@ -734,7 +815,7 @@ def v1_list_conversation_messages(
 ):
     """History messages of one conversation owned by the external end-user."""
 
-    app_id = _resolve_v1_app(request, db, principal)
+    app_id = _resolve_v1_app(request, db, principal, write=False)
 
     result = ConversationService(db).list_v1_conversation_messages(
         app_id=app_id,
@@ -763,8 +844,10 @@ def v1_submit_message_feedback(
 
     payload = MessageFeedbackRequest(**body)
 
+    # Feedback is caller-owned conversation state, not a source-app write.
+    app_id = _resolve_v1_app(request, db, principal, write=False)
     result = ConversationService(db).submit_v1_message_feedback(
-        app_id=_resolve_v1_app(request, db, principal),
+        app_id=app_id,
         workspace_id=principal.workspace_id,
         external_user_id=user_id,
         message_id=message_id,
@@ -790,7 +873,7 @@ def v1_get_conversation_feedback(
     """Feedback states of one conversation for the external end-user (no favorite)."""
 
     result = ConversationService(db).list_v1_conversation_feedback(
-        app_id=_resolve_v1_app(request, db, principal),
+        app_id=_resolve_v1_app(request, db, principal, write=False),
         workspace_id=principal.workspace_id,
         external_user_id=user_id,
         conversation_id=conversation_id,
@@ -812,7 +895,7 @@ def v1_get_message_suggested_questions(
 ):
     """Preset questions of one assistant message (meta_data.suggested_questions)."""
 
-    app_id = _require_app_id(_resolve_v1_app(request, db, principal))
+    app_id = _require_app_id(_resolve_v1_app(request, db, principal, write=False))
 
     questions = ConversationService(db).get_v1_message_suggested_questions(
         app_id=app_id,
@@ -833,17 +916,22 @@ def v1_get_app_basic_info(
 ):
     """Basic info of the key's bound app (from a release snapshot)."""
 
-    app_id = _require_app_id(_resolve_v1_app(request, db, principal))
+    app_id = _require_app_id(_resolve_v1_app(request, db, principal, write=False))
     workspace_id = principal.workspace_id
 
-    app_service = AppService(db)
-    app_service.get_app(app_id, workspace_id)
-    if version is not None:
-        release = app_service.get_release_by_id(app_id=app_id, release_id=version)
-    else:
-        release = app_service.get_current_release(app_id=app_id, workspace_id=workspace_id)
+    resolver = AssetReleaseResolver(db)
+    if version is None:
+        release = resolver.resolve_release(app_id=app_id, workspace_id=workspace_id)
         if not release:
             raise BusinessException("应用未发布，不可用", BizCode.APP_NOT_PUBLISHED)
+    else:
+        resolved = resolver.resolve(app_id=app_id, workspace_id=workspace_id)
+        # Shared callers may read only the release pinned in their installation.
+        if resolved.source != "own" and version != resolved.release_id:
+            raise BusinessException(
+                f"版本 {version} 不存在或已下线", BizCode.RELEASE_NOT_FOUND
+            )
+        release = AppService(db).get_release_by_id(app_id=app_id, release_id=version)
 
     return success(data={
         "app_id": str(release.app_id),

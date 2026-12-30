@@ -131,7 +131,24 @@ class CeleryTransport(ThreadedTaskTransport):
                 if self._backend is None:
                     self._backend = self.app.backend
                 backend = self._backend
+        self._pin_resp2(backend)
         return backend
+
+    @staticmethod
+    def _pin_resp2(backend: Any) -> None:
+        """Pin Celery's own Redis client to RESP2.
+
+        Only the async result reader pins its protocol explicitly. The
+        synchronous ``get_status`` / ``get_status_many`` paths call the backend
+        itself, and Celery builds that client from ``connparams`` — which never
+        carries a protocol and so defaults to RESP3 in redis-py 8. Proxies in
+        front of Redis reject ``HELLO``, so leave it to one failed handshake per
+        connection. These reads use plain commands only, so RESP2 is enough.
+        """
+
+        connparams = getattr(backend, "connparams", None)
+        if isinstance(connparams, dict):
+            connparams.setdefault("protocol", 2)
 
     def _get_result_reader(self) -> RedisResultReader | None:
         """Return the async Redis reader, or ``None`` to use the thread path."""

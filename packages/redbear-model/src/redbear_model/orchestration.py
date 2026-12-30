@@ -384,6 +384,7 @@ async def run_candidate_fallback_async(
     invoke: Callable[[ResolvedModelConfig], Awaitable[R]],
     is_candidate_available: Callable[[FailoverCandidate], bool] | None = None,
     max_attempts_per_channel: int = 3,
+    before_attempt: Callable[[], Awaitable[object]] | None = None,
     on_candidate_failure: Callable[[FailoverCandidate, BaseException], None]
     | None = None,
 ) -> FallbackOutcome[R]:
@@ -405,6 +406,9 @@ async def run_candidate_fallback_async(
         if first_attempted is None:
             first_attempted = index
         for attempt in range(max_attempts_per_channel):
+            # 本地授权失败不参与供应商网络故障的重试、切换和冷却分类。
+            if before_attempt is not None:
+                await before_attempt()
             try:
                 resolved = build_resolved_from_channel(
                     candidate.config,

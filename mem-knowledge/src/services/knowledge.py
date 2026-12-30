@@ -6,10 +6,10 @@ import logging
 import uuid
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, replace
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from redbear_model import ModelProfile
-from sqlalchemy import or_, select
+from sqlalchemy import or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..api.dependencies import Principal
@@ -26,22 +26,23 @@ from ..models.owned import Knowledge, KnowledgeType, PermissionType
 from ..models.references import ModelBase, ModelConfig, ModelProvider, User
 from ..parser_configuration import KnowledgeConfiguration, to_legacy, to_runtime
 from ..parser_configuration.api import patch_configuration
-from ..parser_configuration.conversion import get_path
 from ..parser_configuration.legacy import update_knowledge_configuration
 from ..rag.knowledge_graph.config import GraphPipeline
 from ..repositories import knowledge as knowledge_repository
-from ..repositories.document import has_documents_by_kb_id_async
+from ..repositories.chunk_builds import switch_embedding_index
 from ..repositories.knowledge_share import (
     get_knowledgeshare_by_id_async,
     get_knowledgeshare_by_target_kb_id_in_source_workspace_async,
 )
 from ..repositories.parser_configuration import (
     AsyncParserConfigurationRepository,
+    ParserConfigurationRepository,
     knowledge_configuration,
 )
 from ..repositories.reference import ReferenceRepository
 from ..repositories.wiki.deliveries import clear_deliveries_for_knowledge
 from ..utils.datetime_utils import to_timestamp_ms, utcnow_naive
+from .chunk_policy import validate_chunk_method
 from .folder_hierarchy import validate_knowledge_hierarchy
 from .knowledge_model_validation import (
     matches_knowledge_model_field,
@@ -49,6 +50,9 @@ from .knowledge_model_validation import (
 )
 from .legacy_projection import project_knowledge
 from .write_validation import validate_write_fields
+
+if TYPE_CHECKING:
+    from .document import ParseDocumentSnapshot
 
 logger = logging.getLogger(__name__)
 
@@ -368,6 +372,8 @@ async def _build_folder_trees(
         )
         pending_parent_ids = []
         for child in children:
+            if project is knowledge_to_data and child.is_qa:
+                continue
             children_by_parent.setdefault(child.parent_id, []).append(child)
             if child.type == KnowledgeType.FOLDER:
                 all_folder_ids.append(child.id)
@@ -449,6 +455,8 @@ async def list_knowledges(
         kb_ids=kb_ids,
         status=status,
     )
+    if project is knowledge_to_data:
+        filters.append(Knowledge.type.is_distinct_from("QA"))
     total, items = await knowledge_repository.get_knowledges_paginated_async(
         db,
         filters,
@@ -467,11 +475,13 @@ async def get_knowledge(
     knowledge_id: uuid.UUID,
     principal: Principal,
 ) -> Knowledge | None:
-    return await knowledge_repository.get_knowledge_by_id_in_workspace_async(
+    owner = await knowledge_repository.get_knowledge_by_id_in_workspace_async(
         db,
         knowledge_id,
         principal.workspace_id,
     )
+    # 原有文档及旧版配置入口不能绕过独立问答库的发布与权限规则。
+    return None if owner is not None and owner.is_qa else owner
 
 
 def _is_shared_status_update(update_fields: dict[str, Any]) -> bool:
@@ -486,6 +496,8 @@ async def _resolve_knowledge_update_target(
     knowledge_id: uuid.UUID,
     update_fields: dict[str, Any],
     principal: Principal,
+    *,
+    allow_qa_share: bool = False,
 ) -> Knowledge | None:
     knowledge = await get_knowledge(db, knowledge_id, principal)
     if knowledge is not None:
@@ -506,7 +518,7 @@ async def _resolve_knowledge_update_target(
         share.source_kb_id,
         principal.workspace_id,
     )
-    if source is None:
+    if source is None or (source.is_qa and (not allow_qa_share or source.status == 2)):
         return None
 
     target = await knowledge_repository.get_knowledge_by_id_async(db, knowledge_id)
@@ -552,7 +564,7 @@ async def _prepare_knowledge_create(
     workspace = await ReferenceRepository.get_workspace(db, workspace_id)
     if workspace is None:
         raise _reference_not_found("KB_WORKSPACE_NOT_FOUND")
-    if configuration is not None and configuration.knowledge_type == "Folder":
+    if configuration is not None and configuration.knowledge_type in {"Folder", "QA"}:
         return knowledge
     if (
         configuration is not None and configuration.index_strategy == "wiki"
@@ -589,6 +601,8 @@ async def create_knowledge(
     *,
     max_folder_depth: int,
 ) -> Knowledge:
+    if create_data.type == KnowledgeType.QA:
+        raise KnowledgeError.from_code("KB_VALIDATION_ERROR", status_code=422)
     requested_parent_id = create_data.parent_id
     if requested_parent_id and requested_parent_id != principal.workspace_id:
         parent = await get_knowledge(db, requested_parent_id, principal)
@@ -662,10 +676,11 @@ async def update_knowledge(
 class KnowledgeUpdatePlan:
     knowledge_id: uuid.UUID
     update_fields: dict[str, Any]
-    delete_vector_index: bool
     parser_config_update: dict[str, Any] | None = None
     write_input_error: KnowledgeError | None = None
     processing_configuration: dict[str, Any] | None = None
+    shared_status: int | None = None
+    enables_graph: bool = False
 
 
 @dataclass(frozen=True)
@@ -677,7 +692,9 @@ class KnowledgeMutationOutcome:
     wiki_backfill_required: bool = False
     wiki_backfill_task_id: str | None = None
     wiki_backfill_upper_at_ms: int | None = None
-    reparse_required: bool = False
+    reparse_documents: tuple[ParseDocumentSnapshot, ...] = ()
+    reparse_index_name: str | None = None
+    missing_sources: int = 0
     graph_enabled_before: bool | None = None
 
 
@@ -689,13 +706,17 @@ async def prepare_knowledge_update(
     *,
     max_folder_depth: int | None = None,
     processing_configuration: dict[str, Any] | None = None,
+    allow_qa_share: bool = False,
 ) -> KnowledgeUpdatePlan:
+    if update_data.type == KnowledgeType.QA:
+        raise KnowledgeError.from_code("KB_VALIDATION_ERROR", status_code=422)
     update_dict = update_data.model_dump(exclude_unset=True)
     knowledge = await _resolve_knowledge_update_target(
         db,
         knowledge_id,
         update_dict,
         principal,
+        allow_qa_share=allow_qa_share,
     )
     if knowledge is None:
         raise _not_found()
@@ -723,9 +744,6 @@ async def prepare_knowledge_update(
     if "parser_config" in update_dict:
         update_dict["parser_config"] = to_legacy(next_config)
     await validate_requested_knowledge_models(db, update_dict, principal.tenant_id)
-    embedding_changed = (
-        "embedding_id" in update_dict and update_dict["embedding_id"] != knowledge.embedding_id
-    )
     write_input_error = None
     try:
         validate_write_fields(
@@ -739,43 +757,35 @@ async def prepare_knowledge_update(
     plan = KnowledgeUpdatePlan(
         knowledge_id=knowledge.id,
         update_fields=update_dict,
-        delete_vector_index=bool(
-            embedding_changed and current_config.index_strategy in {"rag", "rag_wiki"}
-            and knowledge.embedding_id and knowledge.reranker_id
-        ),
         write_input_error=write_input_error,
         parser_config_update=(
             update_data.parser_config if "parser_config" in update_data.model_fields_set else None
         ),
         processing_configuration=processing_configuration,
+        # Only the source-workspace share lookup can resolve a remote target.
+        shared_status=(
+            update_dict["status"] if knowledge.workspace_id != principal.workspace_id
+            and _is_shared_status_update(update_dict) else None
+        ),
     )
-    if write_input_error is None and not knowledge.is_folder and (
-        plan.parser_config_update is not None
-        or get_path(processing_configuration or {}, "defaults.chunking.method", None) is not None
+    if write_input_error is None and (
+        "parser_config" in update_dict or processing_configuration is not None
     ):
-        # Keep the check and the knowledge update in the same locked transaction.
-        knowledge = await knowledge_repository.get_knowledge_by_id_in_workspace_async(
-            db, knowledge.id, knowledge.workspace_id, for_update=True,
+        plan = replace(
+            plan, enables_graph=not current_config.graph_enabled and next_config.graph_enabled,
         )
-        if knowledge is None:
-            raise _not_found()
-        locked_config = knowledge_configuration(knowledge)
-        if locked_config != current_config:
-            next_config = update_knowledge_configuration(
-                locked_config, update_data.model_dump(exclude_unset=True),
-            )
-            if processing_configuration is not None:
-                next_config = patch_configuration(next_config, processing_configuration)
-        if (
-            next_config.chunk_method != locked_config.chunk_method
-            and {next_config.chunk_method, locked_config.chunk_method} != {"default", "custom"}
-            and (
-                locked_config.chunk_method is not None
-                or await has_documents_by_kb_id_async(db, knowledge.id)
-            )
-        ):
-            raise KnowledgeError.from_code("KB_DOCUMENT_CHUNK_MODE_CHANGE_FORBIDDEN")
+        await _check_chunk_mode(db, knowledge, current_config, next_config)
     return plan
+
+
+async def _check_chunk_mode(
+    db: AsyncSession,
+    knowledge: Knowledge,
+    current: KnowledgeConfiguration,
+    proposed: KnowledgeConfiguration,
+) -> None:
+    if not knowledge.is_folder and proposed.chunk_method != current.chunk_method:
+        await validate_chunk_method(db, knowledge.id, current, proposed.chunk_method)
 
 
 async def apply_knowledge_update(
@@ -791,6 +801,7 @@ async def apply_knowledge_update(
         plan.knowledge_id,
         plan.update_fields,
         principal,
+        allow_qa_share=plan.shared_status is not None,
     )
     if knowledge is None:
         raise _not_found()
@@ -805,10 +816,37 @@ async def apply_knowledge_update(
         )
         await db.refresh(knowledge)
 
-    knowledge = (await db.execute(
-        select(Knowledge).where(Knowledge.id == knowledge.id)
-        .with_for_update().execution_options(populate_existing=True)
-    )).scalar_one()
+    # 等待校验期间可能已被删除。保留原有的状态恢复入口。
+    scope = (Knowledge.id == knowledge.id) & (Knowledge.workspace_id == knowledge.workspace_id)
+    if "status" not in plan.update_fields:
+        scope &= Knowledge.status != 2
+
+    # 仅改展示字段时直接更新指定列，不预锁主记录，也不回写解析配置。
+    if (
+        plan.update_fields.keys() <= {"name", "description", "avatar"}
+        and not plan.processing_configuration
+        and plan.write_input_error is None
+    ):
+        saved = await db.scalar(
+            update(Knowledge)
+            .where(scope)
+            .values(**plan.update_fields, updated_at=utcnow_naive())
+            .returning(Knowledge)
+            .execution_options(populate_existing=True)
+        )
+        if saved is None:
+            raise _not_found()
+        outcome = await build_knowledge_mutation_outcome(db, saved)
+        await db.commit()
+        return outcome
+
+    # 鉴权和远程校验完成后再串行合并配置。主键不变，允许并发外键检查。
+    knowledge = await db.scalar(
+        select(Knowledge).where(scope)
+        .with_for_update(key_share=True).execution_options(populate_existing=True)
+    )
+    if knowledge is None:
+        raise _not_found()
     current_config = knowledge_configuration(knowledge)
     update_fields = dict(plan.update_fields)
     if "parser_config" in update_fields:
@@ -825,19 +863,36 @@ async def apply_knowledge_update(
         await validate_requested_knowledge_models(db, {"llm_id": llm_id}, principal.tenant_id)
     if plan.write_input_error is not None:
         raise plan.write_input_error
+    # 仅首次选组需要复核准备后提交的文档，使用 EXISTS，避免在锁内做全库去重。
+    if current_config.chunk_method is not None:
+        await _check_chunk_mode(db, knowledge, current_config, next_config)
+    elif not knowledge.is_folder and next_config.chunk_method is not None:
+        await db.run_sync(
+            lambda session: ParserConfigurationRepository(session).check_initial_group(
+                knowledge.id, parent=next_config.chunk_method == "parent_child",
+            )
+        )
     if not current_config.graph_enabled and next_config.graph_enabled:
+        # 并发关闭图谱后，本次保存可能变成未经授权的开启操作。
+        if not plan.enables_graph:
+            raise KnowledgeError.from_code("KB_CONFLICT")
         next_config = next_config.model_copy(
             update={"graph_pipeline": GraphPipeline.EVIDENCE.value}
         )
-    await AsyncParserConfigurationRepository(db).write_knowledge(knowledge, lambda _: next_config)
-    reparse_required = bool(
+    await AsyncParserConfigurationRepository(db).write_knowledge(
+        knowledge, lambda _: next_config, lock=False,
+    )
+    snapshots = ()
+    missing_sources = 0
+    if (
         "embedding_id" in update_fields and update_fields["embedding_id"] != knowledge.embedding_id
         and current_config.index_strategy in {"rag", "rag_wiki"}
-    )
-    if reparse_required:
-        from ..repositories.document import stage_reset_documents_progress_by_kb_id_async
+        and not knowledge.is_folder
+    ):
+        from .knowledge_commands import stage_reparse
 
-        await stage_reset_documents_progress_by_kb_id_async(db, knowledge.id)
+        await switch_embedding_index(db, knowledge, update_fields["embedding_id"])
+        snapshots, missing_sources = await stage_reparse(db, knowledge.id)
         knowledge.chunk_num = 0
     for field, value in update_fields.items():
         if field != "parser_config" and hasattr(knowledge, field):
@@ -849,7 +904,9 @@ async def apply_knowledge_update(
     await db.refresh(knowledge)
     outcome = replace(
         await build_knowledge_mutation_outcome(db, knowledge),
-        reparse_required=reparse_required,
+        reparse_documents=snapshots,
+        reparse_index_name=knowledge.chunk_index_name if snapshots else None,
+        missing_sources=missing_sources,
         graph_enabled_before=(
             current_config.graph_enabled
             if "parser_config" in update_fields or plan.processing_configuration is not None
@@ -926,12 +983,25 @@ async def soft_delete_knowledge(
     db: AsyncSession,
     knowledge_id: uuid.UUID,
     principal: Principal,
+    *,
+    allow_qa: bool = False,
 ) -> KnowledgeMutationOutcome:
     knowledge = await knowledge_repository.get_knowledge_by_id_in_workspace_async(
         db, knowledge_id, principal.workspace_id, for_update=True,
     )
     if knowledge is None:
         raise _not_found()
+    if knowledge.is_qa:
+        from ..repositories import qa
+
+        if not allow_qa:
+            raise qa.missing()
+        if knowledge.permission_id == PermissionType.Share:
+            raise KnowledgeError.from_code("KB_HTTP_FORBIDDEN")
+        if knowledge.status != 2:
+            lib = await qa.library(db, knowledge.id, principal, write=True)
+            await qa.advance(db, lib)
+            qa.stage(db, knowledge.id, principal.actor_id, "cleanup", {"purge": True})
     knowledge.status = 2
     knowledge.updated_at = utcnow_naive()
     # 与 Worker 保持先锁知识库、再操作页面投递的顺序。

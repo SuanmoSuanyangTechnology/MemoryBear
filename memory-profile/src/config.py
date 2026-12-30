@@ -43,6 +43,7 @@ class ProfileSettings(BaseSettings):
         60, ge=1, validation_alias="METADATA_MIGRATION_TIMEOUT_SECONDS"
     )
 
+    deployment_mode: str = Field("community", validation_alias="DEPLOYMENT_MODE")
     service_name: str = Field("memory-profile", validation_alias="PROFILE_SERVICE_NAME")
     host: str = Field("0.0.0.0", validation_alias="PROFILE_HOST")
     port: int = Field(8080, validation_alias="PROFILE_PORT")
@@ -206,7 +207,7 @@ class ProfileSettings(BaseSettings):
     scene_continuity_timeout_seconds: float = Field(
         2.0, ge=0.1, validation_alias="SCENE_CONTINUITY_TIMEOUT_SECONDS"
     )
-    emotion_url: str = Field("", validation_alias="BERT_URL")
+    emotion_url: str = Field("", validation_alias="FAST_WRITE_EMOTION_URL")
     emotion_api_key: SecretStr = Field(SecretStr(""), validation_alias="FAST_WRITE_EMOTION_API_KEY")
     emotion_model: str = Field("", validation_alias="FAST_WRITE_EMOTION_MODEL")
     emotion_http_timeout_seconds: float = Field(
@@ -534,7 +535,13 @@ class ProfileSettings(BaseSettings):
 
     @property
     def memory_write_redis_url(self) -> str:
-        """Redis URL of the Celery-backend DB that holds the merge write lock."""
+        """Redis URL of the business DB shared by all ``memory_write:*`` locks."""
+
+        return self.resolved_redis_url
+
+    @property
+    def dashboard_redis_url(self) -> str:
+        """Redis URL of the Celery-backend DB used for dashboard throttles."""
 
         if self.redis_url:
             return _redis_url_with_db(self.redis_url, self.redis_db_celery_backend)

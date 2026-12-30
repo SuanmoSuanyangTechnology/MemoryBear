@@ -27,7 +27,7 @@ from ..errors import BizCode, BusinessException
 from ..models.models_model import LEGACY_CHAT_TYPE
 from ..models.models_model import ModelType as HostModelType
 from ..schemas import model_schema
-from .channel_registry import parse_members
+from .model_feature_rules import normalize_features
 
 
 def normalize_type(value) -> str | None:
@@ -45,6 +45,20 @@ def _enum_str(values: Sequence[Any] | None) -> list[str]:
     return [str(getattr(item, "value", item)) for item in values or ()]
 
 
+def capability_source(row: Any) -> Any:
+    """Platform model configs follow the catalog ModelBase capability declaration."""
+    base = getattr(row, "model_base", None)
+    provider = str(getattr(row, "provider", "") or "").strip().lower()
+    if (
+        base is not None
+        and getattr(row, "channel_id", None) is None
+        and provider == "speedbear"
+        and hasattr(base, "features")
+    ):
+        return base
+    return row
+
+
 def profile_of(row: Any) -> ModelProfile:
     """ORM 行 / 替身 → profile（ModelConfig 与 ModelBase 通用，getattr 容错）。
 
@@ -54,18 +68,20 @@ def profile_of(row: Any) -> ModelProfile:
     config = getattr(row, "config", None)
     members: tuple[CompositeMember, ...] = ()
     if isinstance(config, dict) and getattr(row, "provider", None) == "composite":
-        members = tuple(
-            CompositeMember(provider=member_provider, model_name=model_name)
-            for member_provider, model_name in parse_members(config)
-        )
+        members = tuple(model_schema.parse_member_specs(config))
+    source = capability_source(row)
+    try:
+        features = normalize_features(_row_list(source, "features"))
+    except BusinessException:
+        features = _row_list(source, "features")
     return ModelProfile.from_stored_fields(
         model_id=getattr(row, "id", None),
         tenant_id=getattr(row, "tenant_id", None),
         type=getattr(row, "type", None),
         provider=getattr(row, "provider", None),
-        input_modalities=_row_list(row, "input_modalities"),
-        output_modalities=_row_list(row, "output_modalities"),
-        features=_row_list(row, "features"),
+        input_modalities=_row_list(source, "input_modalities"),
+        output_modalities=_row_list(source, "output_modalities"),
+        features=features,
         capabilities=_row_list(row, "capability"),
         is_omni=bool(getattr(row, "is_omni", False)),
         members=members,
@@ -176,9 +192,21 @@ def write_columns(
     }
 
 
+def custom_outputs(row: Any) -> list[str]:
+    """固定输出只用于展示，不把向量或分数伪装成运行时文本模态。"""
+    if row.type == "embedding":
+        return ["vector"]
+    if row.type == "rerank":
+        return ["score"]
+    return _row_list(row, "output_modalities")
+
+
 def wire_model_config(row: Any) -> model_schema.ModelConfig:
     """ModelConfig 行 → 响应 schema：三新列由 profile 派生（2e-1 起旧字段已从 wire 下线）。"""
     item = model_schema.ModelConfig.model_validate(row)
+    if getattr(row, "custom_channel_id", None) is not None and not row.is_legacy_channel:
+        item.output_modalities = custom_outputs(row)
+        return item
     profile = profile_of(row)
     item.input_modalities = _enum_str(profile.input_modalities)
     item.output_modalities = _enum_str(profile.output_modalities)

@@ -646,6 +646,7 @@
       "permission_denied": "Permission denied to access this user",
       "cannot_delete_self": "Cannot delete yourself",
       "cannot_deactivate_self": "Cannot deactivate yourself",
+      "activation_requires_workspace": "This user has no assigned workspace. Assign a workspace before enabling the account.",
       "already_deactivated": "User is already deactivated",
       "already_activated": "User is already activated",
       "password_verification_failed": "Password verification failed",
@@ -711,6 +712,8 @@
       },
       "errors": {
         "save_failed": "Failed to save model configuration ({count} issue(s)): {reasons}",
+        "probe_target": "{slot} \"{model_name}\"",
+        "save_connectivity_failed": "Failed to save model configuration: connectivity check failed for {models}. Check the configuration or select another model.",
         "not_configured": "{slot} is not configured, please select an available model",
         "not_found": "{slot}: the selected model does not exist (model id: {model_id})",
         "inactive": "{slot}: the selected model \"{model_name}\" is disabled, please enable it in Model Management first",

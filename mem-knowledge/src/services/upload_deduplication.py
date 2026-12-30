@@ -29,6 +29,10 @@ class DuplicateUploadError(Exception):
 
 
 async def require_new_content(db: AsyncSession, plan: file_service.UploadPlan) -> None:
+    # 删除已提交但文件清理尚未完成时，只有全部引用都在删除的原件可忽略。
+    # 独立文件和仍有任一存续引用的共享原件继续占用指纹。
+    references = select(Document.id).where(Document.file_id == File.id)
+    live = references.where(Document.chunks_delete_requested_at.is_(None))
     filename = await db.scalar(
         select(File.file_name)
         .join(UploadFingerprint, UploadFingerprint.file_id == File.id)
@@ -37,6 +41,7 @@ async def require_new_content(db: AsyncSession, plan: file_service.UploadPlan) -
             UploadFingerprint.digest == plan.digest,
             File.kb_id == plan.kb_id,
             File.file_role == FILE_ROLE_SOURCE,
+            ~references.exists() | live.exists(),
         )
         .order_by(File.created_at, File.id)
         .limit(1)
@@ -136,7 +141,8 @@ async def save_new_upload_result(
                 await ensure_owned()
                 async with runtime.database.async_session() as db:
                     await file_service.persist_uploaded_content(
-                        db, plan, principal, commit=False, save_result=result
+                        db, plan, principal, runtime=runtime,
+                        commit=False, save_result=result,
                     )
                     # Once COMMIT starts, a connection error does not prove rollback.
                     result.commit_started = True
@@ -164,11 +170,38 @@ async def discard_unpublished_qa_upload(
 ) -> None:
     try:
         async with runtime.database.async_session() as db:
-            await db.execute(delete(Document).where(
-                Document.id == outcome.document_id, Document.file_id == outcome.file_id,
-            ))
-            # The fingerprint is removed by the file FK's ON DELETE CASCADE.
-            await db.execute(delete(File).where(File.id == outcome.file_id))
+            # 和复用原件的创建路径保持文件在前。等待 DELETE 期间可能有新引用提交，
+            # 因此在删除生效后以新语句复核；若出现引用，仅回滚原件与指纹的删除。
+            refs = select(Document.id).where(
+                Document.file_id == outcome.file_id, Document.id != outcome.document_id,
+            ).exists()
+            async with db.begin_nested() as savepoint:
+                deleted = await db.scalar(
+                    delete(File).where(
+                        File.id == outcome.file_id,
+                        File.kb_id == plan.kb_id,
+                        File.file_key == plan.file_key,
+                        ~refs,
+                    ).returning(File.id)
+                )
+                if deleted is not None and await db.scalar(select(refs)):
+                    await savepoint.rollback()
+                    deleted = None
+            removed = await db.scalar(
+                delete(Document).where(
+                    Document.kb_id == plan.kb_id, Document.id == outcome.document_id,
+                    Document.file_id == outcome.file_id,
+                    # 已被重新派发、开始处理或交给删除任务的记录不再归本次补偿。
+                    Document.active_batch_id.is_(None),
+                    Document.last_completed_batch_id.is_(None),
+                    Document.chunks_delete_requested_at.is_(None),
+                    Document.run == 0,
+                    Document.progress <= 0,
+                ).returning(Document.id)
+            )
+            if removed is None:
+                await db.rollback()
+                return
             await db.commit()
     except Exception:
         logger.exception(
@@ -176,4 +209,5 @@ async def discard_unpublished_qa_upload(
             plan.kb_id, outcome.document_id, outcome.file_id,
         )
         return
-    await file_service.compensate_storage_upload(storage, plan.file_key)
+    if deleted is not None:
+        await file_service.compensate_storage_upload(storage, plan.file_key)

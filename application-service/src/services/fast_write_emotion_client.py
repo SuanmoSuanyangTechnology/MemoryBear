@@ -1,40 +1,19 @@
-"""Fast Write BERT emotion HTTP client.
-
-Calls the deployed BERT emotion service (`/v1/rerank`) and returns the top emotion and score.
-Failure semantics: any exception (network/timeout/HTTP 4xx-5xx/JSON shape/enum/value range)
-propagates upward, where the caller ``FastWritePipeline._extract_emotion`` degrades it to None
-uniformly -- a service failure never fakes "neutral".
-"""
+"""Emotion classifier HTTP client for Agent replies."""
 
 from __future__ import annotations
 
 import asyncio
-import logging
 import threading
 
 import httpx
-from pydantic import BaseModel
+from redbear_model.emotion.contracts import FastWriteEmotionResult
+from redbear_model.emotion.client import predict_emotion
 
 from ..config import current_settings
-
-logger = logging.getLogger(__name__)
-
-# BERT's native 10-emotion enum (aligned with the deployed service)
-_VALID_EMOTIONS = frozenset({
-    "neutral", "joy", "relief", "anxiety", "sadness",
-    "anger", "frustration", "loneliness", "confusion", "hope",
-})
 
 # One client per thread: the connection pool is bound to the loop that created it, and under
 # a thread pool each thread has its own loop, so thread-local isolation avoids cross-loop reuse.
 _local = threading.local()
-
-
-class FastWriteEmotionResult(BaseModel):
-    """BERT emotion result (only top1 is consumed)."""
-
-    emotion: str
-    emotion_score: float
 
 
 def _get_client() -> httpx.AsyncClient:
@@ -53,23 +32,8 @@ def _get_client() -> httpx.AsyncClient:
 
 
 async def predict(text: str) -> FastWriteEmotionResult:
-    """Call BERT /v1/rerank and return the top emotion; any exception propagates (caller degrades)."""
-    resp = await _get_client().post(
-        current_settings().fast_write_emotion_url,
-        headers={"Authorization": f"Bearer {current_settings().fast_write_emotion_api_key.get_secret_value()}"},
-        json={"model": current_settings().fast_write_emotion_model, "query": text},
+    settings = current_settings()
+    return await predict_emotion(
+        _get_client(), settings.fast_write_emotion_url,
+        settings.fast_write_emotion_api_key.get_secret_value(), settings.fast_write_emotion_model, text,
     )
-    resp.raise_for_status()
-    data = resp.json()
-
-    emotion = data.get("top_emotion")
-    raw_score = data.get("top_score")
-    if emotion not in _VALID_EMOTIONS or raw_score is None:
-        raise ValueError(
-            f"invalid emotion payload: top_emotion={emotion!r}, top_score={raw_score!r}"
-        )
-    score = float(raw_score)
-    if not (0.0 <= score <= 1.0):
-        raise ValueError(f"top_score out of range [0,1]: {score}")
-
-    return FastWriteEmotionResult(emotion=emotion, emotion_score=score)

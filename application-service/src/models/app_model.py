@@ -2,7 +2,7 @@ import datetime
 from enum import StrEnum
 from re import LOCALE
 import uuid
-from sqlalchemy import Column, String, Boolean, DateTime, ForeignKey
+from sqlalchemy import BigInteger, Column, Index, String, Boolean, DateTime, ForeignKey, text
 from sqlalchemy.dialects.postgresql import UUID, JSON
 from sqlalchemy.orm import relationship
 from .base import ServiceBase as Base
@@ -40,6 +40,14 @@ class AppStatus(StrEnum):
 
 class App(Base):
     __tablename__ = "apps"
+    __table_args__ = (
+        # Dashboard active/total counters: workspace + active filter, created_at range.
+        Index("ix_apps_workspace_active_created", "workspace_id", "is_active", "created_at"),
+    )
+
+    config_version = Column(
+        BigInteger, nullable=False, server_default=text("1"), comment="配置版本号，用于乐观锁并发控制"
+    )
 
     id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4, index=True)
     workspace_id = Column(UUID(as_uuid=True), nullable=False, index=True, comment="workspaces.id")

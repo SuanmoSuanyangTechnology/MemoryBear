@@ -69,7 +69,8 @@ def _return_chunk_id(chunk: DocumentChunk, chunk_id: str) -> str:
     return chunk_id
 
 
-def _asset_file_ids(chunk: DocumentChunk) -> list[str]:
+def retrieval_asset_file_ids(chunk: DocumentChunk) -> list[str]:
+    """仅限制检索使用的图片，逻辑记录保留全部引用。"""
     metadata = chunk.metadata or {}
     raw_ids = metadata.get("asset_file_ids")
     if not isinstance(raw_ids, list):
@@ -130,7 +131,7 @@ def build_retrieval_units(
             )
         return units
 
-    asset_ids = _asset_file_ids(chunk)
+    asset_ids = retrieval_asset_file_ids(chunk)
     if not asset_ids:
         text = chunk_retrieval_content(chunk)
         if text.strip():
@@ -186,5 +187,6 @@ __all__ = [
     "RetrievalUnit",
     "RetrievalUnitKind",
     "build_retrieval_units",
+    "retrieval_asset_file_ids",
     "unit_id_for",
 ]

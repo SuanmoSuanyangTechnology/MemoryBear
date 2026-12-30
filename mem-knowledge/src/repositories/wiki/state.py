@@ -26,6 +26,7 @@ from ...rag.wiki.config import (
     read_wiki_config,
 )
 from ...rag.wiki.identity import TOPIC_MAP_VERSION
+from ...rag.wiki.progress_errors import failure_message
 from ...repositories.parser_configuration import knowledge_configuration
 from ...utils.datetime_utils import utcnow_naive
 from .common import (
@@ -71,12 +72,11 @@ def _active_delivery(document, state, *, explicit, admission_id):
             or (explicit and abandoned)
         )
     )
-    if publish and document.progress < 0:
-        document.run, document.progress = 0, 0.0
+    if publish and state.last_progress < 0:
         state.last_progress = 0.0
-        append_log(document, "Wiki dispatch retry queued.")
+        append_log(document, "正在重新提交 Wiki 任务")
     if publish:
-        state.error_code = None
+        state.error_code = state.error_stage = None
         state.updated_at = utcnow_naive()
     return {**state_delivery(state), "publish": publish, "accepted": False}
 
@@ -135,6 +135,8 @@ def start_round(session, document, state, scope, *, source=False, reuse=False):
     state.plan_ready = False
     state.mapped_version = 0
     state.batch_id = state.claimed_at = None
+    state.lease_until = state.next_retry_at = None
+    state.worker_loss_count = 0
     state.task_id = None
     state.admission_id = None
     state.publish_confirmed = False
@@ -172,11 +174,6 @@ def start_round(session, document, state, scope, *, source=False, reuse=False):
         ):
             item.document_wiki_version = state.requested_version
     dirty_pages(session, old_ids)
-    document.run, document.progress = 0, 0.0
-    document.process_begin_at = utcnow_naive()
-    document.process_duration = 0.0
-    document.progress_msg = ""
-    append_log(document, "Wiki processing round created.")
     session.flush()
     expired = (
         select(WikiDocumentPageTask.subtask_id)
@@ -223,7 +220,6 @@ def admit(
             state.task_id = state.task_id or str(uuid.uuid4())
             state.status, state.stage = "pending", "map_pending"
             state.publish_confirmed = False
-            document.run = 0
             session.flush()
             return {**state_delivery(state), "publish": True, "accepted": True}
         return None
@@ -277,21 +273,21 @@ def admit(
             raise WikiError("WIKI_SOURCE_NOT_READY", retryable=False)
         return None
     if knowledge.llm_id is None:
-        raise WikiError("WIKI_MODEL_REQUIRED", retryable=False)
-    if state.processing_mode == "wiki_only" and document.progress == 1:
-        document.progress = 0.0
-        state.last_progress = 0.0
-        document.process_begin_at = utcnow_naive()
-        document.process_duration = 0.0
-        document.progress_msg = ""
-        append_log(document, "Wiki-only processing round started.")
+        error = WikiError("WIKI_MODEL_REQUIRED", retryable=False)
+        if explicit:
+            raise error
+        state.status, state.error_code, state.error_stage = "failed", error.code, state.stage
+        state.last_progress = -1.0
+        append_log(document, failure_message(error, retry=False, stage=state.stage))
+        return None
+    if state.processing_mode == "wiki_only":
+        append_log(document, "开始重新整理 Wiki")
     state.task_id = str(uuid.uuid4())
     state.admission_id = admission_id
     state.publish_confirmed = False
     state.stage = "map_pending"
     state.status = "pending"
-    document.run = 1 if state.processing_mode == "source" else 0
-    append_log(document, "Wiki queued.")
+    append_log(document, "Wiki 任务已排队，等待提取内容")
     session.flush()
     return {**state_delivery(state), "publish": True, "accepted": True}
 
@@ -305,6 +301,8 @@ def confirm_publish(session, delivery):
         and state.task_id == delivery["task_id"]
     ):
         state.publish_confirmed = True
+        if state.error_code == "WIKI_DISPATCH_FAILED":
+            state.error_code = state.error_stage = None
 
 
 def record_publish_failure(session, delivery, *, terminal=False):
@@ -316,14 +314,20 @@ def record_publish_failure(session, delivery, *, terminal=False):
         and state.task_id == delivery["task_id"]
         and state.stage == "map_pending"
         and state.status == "pending"
+        and state.batch_id is None
         and not state.publish_confirmed
     ):
         # Retain the task identity: an ambiguous broker error may still deliver it.
         # Explicit retry republishes the same round instead of duplicating its work.
         state.error_code = "WIKI_DISPATCH_FAILED"
+        state.error_stage = "map_pending" if terminal else "dispatch_pending"
         if terminal:
-            document.run, document.progress = 0, -1.0
-        append_log(document, "Wiki 任务未能加入处理队列，本次处理未完成，可重新发起 Wiki 处理。")
+            state.last_progress = -1.0
+        append_log(
+            document,
+            "Wiki 暂未生成，请稍后重试。如问题持续，请联系管理员" if terminal
+            else "正在确认 Wiki 处理进度，请稍后查看，无需重复提交",
+        )
 
 
 def chunks_changed(session, kb_id, document_id, *, incomplete=False):
@@ -342,11 +346,7 @@ def chunks_changed(session, kb_id, document_id, *, incomplete=False):
     if not read_wiki_config(to_runtime(knowledge_configuration(knowledge))).enabled:
         # 已有素材仍须失效；开启 Wiki 时可从 waiting_wiki 继续，不再读取旧页面。
         if state is not None and state.source_ready:
-            fields = ("run", "progress", "process_begin_at", "process_duration", "progress_msg")
-            previous = {name: getattr(document, name) for name in fields}
             start_round(session, document, state, scope)
-            for name, value in previous.items():
-                setattr(document, name, value)
         return None
     if state is None and document.run == 1:
         return None
@@ -356,12 +356,14 @@ def chunks_changed(session, kb_id, document_id, *, incomplete=False):
     )
     if error_code:
         state.status, state.error_code, state.error_stage = "failed", error_code, "chunk_mutation"
-        document.run, document.progress = 0, -1.0
+        state.last_progress = -1.0
         for task in current_tasks(session, state):
             task.status, task.error_code, task.error_stage = "failed", error_code, "chunk_mutation"
-        append_log(document, ("文档内容未完整写入，Wiki 缺少完整来源。" if incomplete else
-                              "未配置 Wiki 生成所需的语言模型。")
-                   + f"请处理原因后重新发起 Wiki 处理。（错误码：{error_code}）")
+        append_log(
+            document,
+            "文档内容不完整，请先检查文档处理结果" if incomplete
+            else "请先配置语言模型，再重新生成 Wiki",
+        )
         return None
     session.flush()
     return admit(session, kb_id, document_id)
@@ -417,13 +419,12 @@ def source_completed(session, kb_id, document_id, source_task_id):
         state.status, state.error_code, state.error_stage = (
             "failed", "WIKI_SOURCE_INCOMPLETE", "chunk_mutation"
         )
-        document.run, document.progress = 0, -1.0 if enabled else 1.0
-        state.last_progress = document.progress
+        state.last_progress = -1.0
         for task in current_tasks(session, state):
             task.status, task.error_code, task.error_stage = (
                 "failed", state.error_code, "chunk_mutation"
             )
-        append_log(document, "文档分块未完整写入，Wiki 生成已停止；请重新处理文档以恢复完整来源。")
+        append_log(document, "文档内容不完整，未生成 Wiki，请先检查文档处理结果")
         return None
     if state.source_ready and state.stage not in {"waiting_source", "waiting_wiki"}:
         return {**state_delivery(state), "publish": not state.publish_confirmed, "accepted": False}
@@ -433,11 +434,9 @@ def source_completed(session, kb_id, document_id, source_task_id):
     if not enabled:
         state.processing_mode = "wiki_only"
         state.last_progress = 0.0
-        document.run, document.progress = 0, 1.0
-        append_log(document, "Source ready; Wiki generation is disabled.")
+        append_log(document, "文档内容已就绪，Wiki 生成已关闭")
         return None
-    document.progress = 0.7 if state.processing_mode == "source" else 0.0
-    state.last_progress = document.progress
+    state.last_progress = 0.7 if state.processing_mode == "source" else 0.0
     session.flush()
     return admit(session, kb_id, document_id)
 
@@ -466,7 +465,6 @@ def withdraw(session, kb_id, document_id, *, hard_delete=False):
         state.mapped_version = state.requested_version
         state.stage = "reducing"
         state.status = "running"
-        document.run = 1
         dirty_pages(session, pages)
     session.flush()
     if not hard_delete:
@@ -494,14 +492,15 @@ def cancel(session, kb_id, document_id):
     if not state or state.status not in ACTIVE_STATUSES:
         return []
     state.status = "cancelled"
-    document.run = 2
+    state.batch_id = state.claimed_at = None
+    state.lease_until = state.next_retry_at = None
     page_ids = set()
     for task in current_tasks(session, state):
         if task.status != "succeeded":
             page_ids.add(task.page_id)
         if task.status not in TERMINAL_TASK_STATUSES:
             task.status = "cancelled"
-    append_log(document, "Wiki processing cancelled.")
+    append_log(document, "已取消本次 Wiki 处理")
     if state.mapped_version == state.requested_version and state.source_ready:
         dirty_pages(session, page_ids, status="cleanup_pending")
         return page_handoffs(session, kb_id, page_ids)

@@ -25,12 +25,18 @@ from __future__ import annotations
 import logging
 import re
 from dataclasses import dataclass
+from typing import Any
 
+from auth_sdk.token import JwksUnavailableError
+from error_core.codes import BizCode, code_name
+from error_core.diagnostics import format_diagnostics
+from error_core.envelope import fail
 from fastapi import HTTPException, Request
 from observability_core.trace import TRACE_ID_HEADER
 from pydantic import ValidationError
-from starlette.middleware.base import BaseHTTPMiddleware
-from starlette.responses import JSONResponse
+from redbear_model.bindings.api import authorized as reference_authorized
+from starlette.middleware.base import BaseHTTPMiddleware, RequestResponseEndpoint
+from starlette.responses import JSONResponse, Response
 
 from .api.dependencies import (
     API_KEY_ID_HEADER,
@@ -39,7 +45,7 @@ from .api.dependencies import (
 )
 from .api.error_handlers import auth_rejection_content
 from .errors import BusinessException, http_status_for
-from .i18n import resolve_locale
+from .i18n import resolve_locale, translate
 from .request_logging import log_request_failure, safe_failure_detail
 
 logger = logging.getLogger(__name__)
@@ -127,7 +133,7 @@ class AppAuthConfig:
 
 
 def is_public_path(path: str, method: str) -> bool:
-    if path in _PUBLIC_PATHS:
+    if path in _PUBLIC_PATHS or (method == "GET" and path in ("/healthz", "/ready")):
         return True
     return any(
         method in methods and pattern.match(path)
@@ -181,6 +187,46 @@ def _auth_error(
     )
 
 
+def auth_unavailable_content(language: str) -> dict[str, Any]:
+    """Envelope for a transient credential-verification dependency outage."""
+
+    return fail(
+        code=BizCode.SERVICE_UNAVAILABLE.value,
+        msg=translate("errors.common.service_unavailable", language),
+        error=format_diagnostics(detail="authentication service unavailable"),
+    )
+
+
+def _auth_unavailable(request: Request, exc: BaseException) -> JSONResponse:
+    """503 when credential verification could not run (JWKS/identity unreachable).
+
+    Distinct from 401: the token was never checked, so the caller should retry
+    instead of treating its credentials as rejected.
+    """
+
+    language = resolve_locale(
+        explicit=request.query_params.get("lang"),
+        language_type=request.headers.get("X-Language-Type"),
+        accepted=request.headers.get("Accept-Language"),
+    )
+    code = BizCode.SERVICE_UNAVAILABLE
+    detail = "authentication service unavailable"
+    log_request_failure(
+        request,
+        status_code=503,
+        response_code=code.value,
+        error_code=code_name(code),
+        message=safe_failure_detail(detail, "Authentication unavailable"),
+        retryable=True,
+        exception=exc,
+    )
+    return JSONResponse(
+        status_code=503,
+        content=auth_unavailable_content(language),
+        headers={TRACE_ID_HEADER: request.state.trace_id},
+    )
+
+
 class AppAuthMiddleware(BaseHTTPMiddleware):
     def __init__(self, app, app_auth: AppAuthConfig, gateway=None) -> None:
         super().__init__(app)
@@ -195,7 +241,9 @@ class AppAuthMiddleware(BaseHTTPMiddleware):
         if self._gateway is None and app_auth.auth_mode == "gateway":
             self._gateway = _load_gateway_auth(app_auth)
 
-    async def dispatch(self, request: Request, call_next):
+    async def dispatch(self, request: Request, call_next: RequestResponseEndpoint) -> Response:
+        if reference_authorized(request):
+            return await call_next(request)
         if is_public_path(request.url.path, request.method):
             return await call_next(request)
         if self._gateway is not None:
@@ -210,6 +258,7 @@ class AppAuthMiddleware(BaseHTTPMiddleware):
                 request, http_status_for(exc.code), exc.message, exception=exc
             )
         request.state.principal = principal
+        request.state.is_api_key = bool(request.headers.get(API_KEY_ID_HEADER))
         return await call_next(request)
 
     async def _gateway_dispatch(self, request: Request, call_next):
@@ -219,6 +268,8 @@ class AppAuthMiddleware(BaseHTTPMiddleware):
             ctx = await self._gateway.authenticate(request)
         except HTTPException as exc:
             return _auth_error(request, exc.status_code, str(exc.detail), exception=exc)
+        except JwksUnavailableError as exc:
+            return _auth_unavailable(request, exc)
         except Exception as exc:
             return _auth_error(request, 401, "invalid token", exception=exc)
         if ctx is None:
@@ -244,6 +295,7 @@ class AppAuthMiddleware(BaseHTTPMiddleware):
         except ValidationError as exc:
             return _auth_error(request, 401, "invalid token claims", exception=exc)
         request.state.principal = principal
+        request.state.is_api_key = bool(claims_key_id)
         return await call_next(request)
 
 
@@ -256,6 +308,7 @@ def build_app_auth_middleware(
 __all__ = [
     "AppAuthConfig",
     "AppAuthMiddleware",
+    "auth_unavailable_content",
     "build_app_auth_middleware",
     "is_public_path",
 ]

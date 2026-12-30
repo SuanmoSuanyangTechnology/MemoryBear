@@ -8,6 +8,7 @@ import { getApiKey  } from '@/api/apiKey';
 import { formatDateTime } from '@/utils/format'
 import Tag from '@/components/Tag'
 import { maskApiKeys } from '@/utils/apiKeyReplacer';
+import { usePermission } from '@/hooks/usePermission';
 
 /**
  * Modal component for viewing API key details
@@ -16,6 +17,7 @@ import { maskApiKeys } from '@/utils/apiKeyReplacer';
 const ApiKeyDetailModal = forwardRef<ApiKeyModalRef, { handleCopy: (content: string) => void }>(({ handleCopy }, ref) => {
   // Hooks
   const { t } = useTranslation();
+  const { hasAction } = usePermission();
   
   // State
   const [visible, setVisible] = useState(false);
@@ -55,6 +57,7 @@ const ApiKeyDetailModal = forwardRef<ApiKeyModalRef, { handleCopy: (content: str
       title={t('apiKey.viewDetail')}
       open={visible}
       onCancel={handleClose}
+      footer={null}
     >
       <Flex vertical gap={12}>
         <div className="rb:text-gray-600 rb:font-medium rb:leading-5">{t('apiKey.baseInfo')}</div>
@@ -76,12 +79,14 @@ const ApiKeyDetailModal = forwardRef<ApiKeyModalRef, { handleCopy: (content: str
       <Flex align="center" justify="space-between" className="rb:text-gray-600 rb:mt-5! rb:py-2! rb:px-4! rb:bg-[#FFFFFF] rb:border rb:border-gray-400 rb:rounded-lg rb:leading-5">
         {maskApiKeys(data.api_key)}
 
-        <Button className="rb:px-2! rb:h-7! rb:group" onClick={() => handleCopy(data.api_key)}>
-          <div
-            className="rb:w-4 rb:h-4 rb:cursor-pointer rb:bg-cover rb:bg-[url('@/assets/images/copy.svg')] rb:group-hover:bg-[url('@/assets/images/copy_active.svg')]"
-          ></div>
-          {t('common.copy')}
-        </Button>
+        {hasAction('tenant.settings_keys:api_key_copy') && (
+          <Button className="rb:px-2! rb:h-7! rb:group" onClick={() => handleCopy(data.api_key)}>
+            <div
+              className="rb:w-4 rb:h-4 rb:cursor-pointer rb:bg-cover rb:bg-[url('@/assets/images/copy.svg')] rb:group-hover:bg-[url('@/assets/images/copy_active.svg')]"
+            ></div>
+            {t('common.copy')}
+          </Button>
+        )}
       </Flex>
 
       <Flex vertical gap={12} className="rb:mt-4!">

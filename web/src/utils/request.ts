@@ -560,9 +560,11 @@ export const request = {
     });
   },
   getDownloadFile(url: string, fileName: string, data?: unknown, callback?: () => void) {
+    const token = cookieUtils.get('authToken');
     service.get(url, {
       params: paramFilter(data as Record<string, string | number | boolean | ObjectWithPush | null | undefined>),
       responseType: "blob",
+      headers: token ? { Authorization: `Bearer ${token}` } : undefined,
     })
       .then(res => {
         const link = document.createElement("a");

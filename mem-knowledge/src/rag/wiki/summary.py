@@ -12,6 +12,7 @@ from .prompts import TEMPLATES, TEXT_COMMON
 SUMMARY_STAGE = "wiki_summary_markdown_v1"
 SUMMARY_LINE_CHARS = 400
 MAX_SUMMARY_LEVELS = 8
+SUMMARY_PREFIX = re.compile(r"^SUMMARY\s*[:：][ \t]*", re.I)
 
 
 def _request_size(data):
@@ -47,10 +48,14 @@ def summarize_document(model, snapshot, topics, segments, catalog):
     allowed_topics = {topic["topic_ref"] for topic in base["confirmed_topics"]}
 
     def validate(content):
-        validate_markdown(content, catalog, allowed_topics)
-        lines = content.splitlines()
-        if lines[0].upper().startswith("SUMMARY:") and not "\n".join(lines[1:]).strip():
+        content = validate_markdown(content, catalog, allowed_topics).strip()
+        first, _, rest = content.partition("\n")
+        if SUMMARY_PREFIX.match(first) and not rest.strip():
+            # 只有一句摘要时沿用该句作为正文，不保留协议前缀。
+            content = SUMMARY_PREFIX.sub("", first).strip()
+        if not content:
             raise ValueError("模型摘要正文为空")
+        return content
 
     def generate(data):
         return model.text(SUMMARY_STAGE, data, validate=validate)
@@ -80,8 +85,8 @@ def summarize_document(model, snapshot, topics, segments, catalog):
         raise WikiError("WIKI_COMPACTION_BUDGET_EXCEEDED", retryable=False)
 
     lines = outputs[0].strip().splitlines()
-    if lines[0].upper().startswith("SUMMARY:"):
-        summary_line = lines[0].split(":", 1)[1].strip()
+    if SUMMARY_PREFIX.match(lines[0]):
+        summary_line = SUMMARY_PREFIX.sub("", lines[0]).strip()
         body = "\n".join(lines[1:]).strip()
     else:
         summary_line = next((line.lstrip("# ").strip() for line in lines

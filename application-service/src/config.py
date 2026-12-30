@@ -5,7 +5,7 @@ from __future__ import annotations
 from typing import Any, Literal
 from urllib.parse import quote_plus
 
-from pydantic import AliasChoices, Field, SecretStr, field_validator, model_validator
+from pydantic import Field, SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings, PydanticBaseSettingsSource, SettingsConfigDict
 
 # Values that shipped in the repository (docs, templates, old code defaults).
@@ -475,6 +475,12 @@ class AppServiceSettings(BaseSettings):
     memory_enterprise_write_timeout_seconds: float = Field(
         default=30.0, gt=0, validation_alias="MEMORY_ENTERPRISE_WRITE_TIMEOUT_SECONDS"
     )
+    model_speech_internal_token: SecretStr = Field(
+        default=SecretStr(""),
+        validation_alias="MODEL_SPEECH_INTERNAL_TOKEN",
+        repr=False,
+        exclude=True,
+    )
     # East-west direct dependency on model-service (annotation embeddings),
     # never routed through the gateway; same env name as the monolith's
     # outbound knob. Unset or unreachable degrades annotation writes to a
@@ -580,8 +586,10 @@ class AppServiceSettings(BaseSettings):
     model_service_pool_timeout_seconds: float = Field(
         default=5.0, gt=0, validation_alias="MODEL_SERVICE_POOL_TIMEOUT_SECONDS"
     )
+    # Workspace model-selection aggregate validation: one probe worst-case is
+    # 130s (connect 10 + read 120) and the service-side deadline is 140s.
     model_service_read_timeout_seconds: float = Field(
-        default=120.0, gt=0, validation_alias="MODEL_SERVICE_READ_TIMEOUT_SECONDS"
+        default=150.0, gt=0, validation_alias="MODEL_SERVICE_READ_TIMEOUT_SECONDS"
     )
     model_service_write_timeout_seconds: float = Field(
         default=60.0, gt=0, validation_alias="MODEL_SERVICE_WRITE_TIMEOUT_SECONDS"
@@ -675,11 +683,6 @@ class AppServiceSettings(BaseSettings):
     model_usage_load_window_minutes: int = Field(
         default=15, ge=1, validation_alias="MODEL_USAGE_LOAD_WINDOW_MINUTES"
     )
-    # Channel-resolution mode (host `settings.MODEL_CHANNEL_RESOLUTION`): a
-    # migration-window switch consumed by the model config service.
-    model_channel_resolution: str = Field(
-        default="prefer", validation_alias="MODEL_CHANNEL_RESOLUTION"
-    )
     # Agent history window (host `settings.AGENT_MAX_HISTORY`); same env name
     # and default.
     agent_max_history: int = Field(
@@ -714,11 +717,8 @@ class AppServiceSettings(BaseSettings):
     workflow_node_execution_retention_enabled: bool = Field(
         default=True, validation_alias="WORKFLOW_NODE_EXECUTION_RETENTION_ENABLED"
     )
-    # Use the monolith's BERT_URL; keep the former service-specific URL as an
-    # alias for existing deployments. An empty URL/API key/model disables detection.
-    fast_write_emotion_url: str = Field(
-        default="", validation_alias=AliasChoices("BERT_URL", "FAST_WRITE_EMOTION_URL")
-    )
+    # Dedicated GPUStack emotion prediction URL.
+    fast_write_emotion_url: str = Field(default="", validation_alias="FAST_WRITE_EMOTION_URL")
     fast_write_emotion_model: str = Field(
         default="", validation_alias="FAST_WRITE_EMOTION_MODEL"
     )
@@ -728,6 +728,7 @@ class AppServiceSettings(BaseSettings):
     fast_write_emotion_http_timeout_seconds: float = Field(
         default=2.0, gt=0, validation_alias="FAST_WRITE_EMOTION_HTTP_TIMEOUT_SECONDS"
     )
+
     llm_network_retry_attempts: int = Field(
         default=3, ge=1, validation_alias="LLM_NETWORK_RETRY_ATTEMPTS"
     )

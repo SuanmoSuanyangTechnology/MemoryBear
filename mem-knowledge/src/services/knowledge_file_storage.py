@@ -60,5 +60,8 @@ class KnowledgeFileStorage:
             async for chunk in chunks:
                 yield chunk
 
+    async def exists(self, file_key: str) -> bool:
+        return await (await self._manager.backend()).exists(file_key)
+
     async def delete(self, file_key: str) -> bool:
         return await (await self._manager.backend()).delete(file_key)

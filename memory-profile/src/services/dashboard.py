@@ -10,9 +10,11 @@ from uuid import UUID
 
 from src.common.errors import BizCode, ProfileError
 from src.common.normalization import datetime_to_epoch_ms
+from src.common.redis_cache import redis_cache
 from src.middleware.auth import MemoryPrincipal
 from src.repositories.dashboard import DashboardRepository
 from src.repositories.rag_memory import RAGMemoryRepository
+from src.repositories.search import MemorySearchRepository
 from src.runtime import ProfileRuntime
 from src.services.end_user import EndUserService
 from src.services.statistics import StatisticsService
@@ -45,6 +47,8 @@ class DashboardService:
         self.workspace = WorkspaceService.from_postgres(runtime.postgres)
         self.quota = runtime.quota
         self.neo4j = runtime.neo4j
+        self.search = MemorySearchRepository(runtime.elasticsearch)
+        self.read_backend = runtime.settings.memory_read_backend
         self.statistics = StatisticsService(runtime)
 
     async def _workspace(self, context: MemoryPrincipal) -> dict[str, Any]:
@@ -62,6 +66,16 @@ class DashboardService:
             raise ProfileError(BizCode.USER_NOT_FOUND, "终端用户不存在或不可访问")
         return user_id
 
+    async def _active_counts(self, ids: list[str]) -> dict[str, int]:
+        counts = {}
+        for offset in range(0, len(ids), 1000):
+            batch = ids[offset : offset + 1000]
+            if self.read_backend == "NEO4J":
+                counts.update(await self.repo.active_counts(self.neo4j, batch))
+            else:
+                counts.update(await self.search.active_counts(batch))
+        return counts
+
     async def end_users(
         self,
         context: MemoryPrincipal,
@@ -71,6 +85,8 @@ class DashboardService:
         label: str | None,
         workspace_id: UUID | None,
         include_privacy_mode: bool = True,
+        sort: str = "default",
+        order: str | None = None,
     ):
         if workspace_id is not None and workspace_id != context.workspace_id:
             raise ProfileError(BizCode.WORKSPACE_ACCESS_DENIED, "工作空间不可访问")
@@ -84,9 +100,53 @@ class DashboardService:
             if is_rag
             else None
         )
-        rows, total = await self.repo.end_users(
-            context.workspace_id, page, pagesize, keyword, label, rag_counts, include_privacy_mode
+        if rag_counts is not None and not any(count > 0 for count in rag_counts.values()):
+            return {
+                "items": [],
+                "page": {"page": page, "pagesize": pagesize, "total": 0, "hasnext": False},
+            }
+        criteria = dict(
+            workspace_id=context.workspace_id,
+            keyword=keyword,
+            label=label,
+            rag_counts=rag_counts,
+            include_privacy_mode=include_privacy_mode,
         )
+        descending = order == "desc" if order is not None else sort in ("total", "usage")
+        active = {}
+        limits = None
+        if sort == "usage" or (is_rag and sort == "total"):
+            ids = await self.repo.candidate_ids(**criteria)
+            total = len(ids)
+            start = (page - 1) * pagesize
+            rows = []
+            if start < total:
+                if not is_rag:
+                    try:
+                        active = await self._active_counts([str(uid) for uid in ids])
+                    except Exception as exc:
+                        logger.warning("Dashboard usage sort failed", exc_info=True)
+                        raise ProfileError(
+                            BizCode.INTERNAL_ERROR, "容量占用率统计失败，请重试"
+                        ) from exc
+                counts = rag_counts if rag_counts is not None else active
+                limits = await self.quota.effective_limits(context.tenant_id)
+                memory_limit = limits.get("end_user_memory_limit") or 0
+
+                def sort_value(uid: UUID) -> int | float:
+                    count = counts.get(str(uid), 0)
+                    if sort == "total":
+                        return count
+                    return count / memory_limit if memory_limit > 0 else 0
+
+                ids.sort(key=sort_value, reverse=descending)
+                rows, _ = await self.repo.end_users(
+                    **criteria, page=page, pagesize=pagesize, page_ids=ids[start : start + pagesize]
+                )
+        else:
+            rows, total = await self.repo.end_users(
+                **criteria, page=page, pagesize=pagesize, sort=sort, descending=descending
+            )
         pagination = {
             "page": page,
             "pagesize": pagesize,
@@ -100,12 +160,11 @@ class DashboardService:
         except Exception:
             logger.warning("Dashboard memory config lookup failed", exc_info=True)
             config = {"memory_config_id": None, "memory_config_name": None}
-        limits = await self.quota.effective_limits(context.tenant_id)
-        ids = [str(row["id"]) for row in rows]
-        active = {}
-        if not is_rag:
+        if limits is None:
+            limits = await self.quota.effective_limits(context.tenant_id)
+        if not is_rag and sort != "usage":
             try:
-                active = await self.repo.active_counts(self.neo4j, ids)
+                active = await self._active_counts([str(row["id"]) for row in rows])
             except Exception:
                 logger.warning("Dashboard active memory count lookup failed", exc_info=True)
         items = []
@@ -141,7 +200,7 @@ class DashboardService:
                     "memory_num": {
                         "total": count,
                         "active_count": count if is_rag else active.get(uid, 0),
-                        "memory_limit": limits["end_user_memory_limit"],
+                        "memory_limit": limits.get("end_user_memory_limit") or 0,
                     },
                     "memory_config": config,
                 }
@@ -296,6 +355,22 @@ class DashboardService:
             "generated": bool(row["memory_insight"]),
         }
 
+    @redis_cache(
+        ttl=60,
+        prefix="dashboard_common",
+        skip_args=["self", "now"],
+        id_arg="workspace_id",
+    )
+    async def _common_counters(self, workspace_id: UUID, today: datetime, now: datetime):
+        """Cache common counters for 60s per workspace and UTC day.
+
+        ``today`` must be the day-boundary truncation of ``now`` (UTC naive);
+        it stays in the cache key so a day rollover misses automatically.
+        ``now`` is skipped to keep the key stable within the TTL, which means
+        ``api_until_now`` (and the derived change ratio) may lag up to 60s.
+        """
+        return await self.repo.common_counters(workspace_id, today, now)
+
     async def dashboard_data(
         self,
         context: MemoryPrincipal,
@@ -349,7 +424,7 @@ class DashboardService:
             except Exception:
                 logger.warning("dashboard total unavailable", exc_info=True)
             try:
-                common = await self.repo.common_counters(context.workspace_id, today, now)
+                common = await self._common_counters(context.workspace_id, today, now)
                 metrics.update(
                     {key: common[key] for key in ("total_app", "total_knowledge", "total_api_call")}
                 )

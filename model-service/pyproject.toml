@@ -11,9 +11,11 @@ dependencies = [
     "alembic>=1.17,<2",
     "asyncpg>=0.31,<1",
     "auth-sdk>=0.1",
+    "celery[redis]>=5.5.3,<6",
     "error-core",
     "fastapi>=0.119,<1",
     "httpx>=0.28,<1",
+    "mem-permission",
     "memorybear-grpc",
     "observability-core",
     "prometheus-client>=0.21,<1",
@@ -37,6 +39,7 @@ dev = [
 ]
 
 [tool.uv.sources]
+mem-permission = { path = "../packages/permission-core", editable = true }
 redbear-model = { path = "../packages/redbear-model", editable = true }
 error-core = { path = "../packages/error-core", editable = true }
 auth-sdk = { path = "../packages/auth-sdk", editable = true }

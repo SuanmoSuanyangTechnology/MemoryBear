@@ -70,11 +70,27 @@ class MemoryConfigReader(Protocol):
         """Return the config's workspace tenant, or ``None`` when unavailable."""
         ...
 
-    def validate_embedding_model(self, config_id: str, model_id: str) -> None:
+    def validate_embedding_model(self, config_id: str, model_id: str) -> str:
         """Fail unless the model exists for the config's tenant and is active.
 
-        Raises ``MemoryConfigRejected`` for a deterministic rejection; read
-        errors are wrapped by the adapter and also fail the unit.
+        Returns the model's display name when available so callers can reuse the
+        validation query for alert payloads. Raises ``MemoryConfigRejected`` for
+        a deterministic rejection; read errors are wrapped by the adapter and
+        also fail the unit.
+        """
+        ...
+
+    def embedding_target(self, config_id: str) -> tuple[str, str] | None:
+        """Resolve ``(tenant_id, embedding_model_id)`` from one snapshot.
+
+        Returns ``None`` only when the config or its workspace does not exist —
+        a deterministic rejection. Read failures propagate unchanged so the
+        caller's retry policy can tell a database outage from a missing row;
+        collapsing both into ``None`` would acknowledge a queued write that was
+        never indexed.
+
+        Raises ``MemoryConfigRejected`` when the workspace row exists but its
+        embedding slot is unset, unknown or inactive.
         """
         ...
 

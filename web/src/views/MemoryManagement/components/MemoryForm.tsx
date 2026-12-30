@@ -1,9 +1,3 @@
-/*
- * @Author: ZhaoYing 
- * @Date: 2026-02-03 17:33:22 
- * @Last Modified by:   ZhaoYing 
- * @Last Modified time: 2026-02-03 17:33:22 
- */
 /**
  * Memory Form Component
  * Modal form for creating and editing memory configurations
@@ -17,6 +11,7 @@ import type { MemoryFormData, Memory, MemoryFormRef } from '../types';
 import RbModal from '@/components/RbModal'
 import { createMemoryConfig, updateMemoryConfig } from '@/api/memory'
 import { stringRegExp } from '@/utils/validator';
+import { usePermission } from '@/hooks/usePermission';
 
 const FormItem = Form.Item;
 
@@ -32,6 +27,7 @@ const MemoryForm = forwardRef<MemoryFormRef, MemoryFormProps>(({
 }, ref) => {
   const { t } = useTranslation();
   const { message } = App.useApp();
+  const { hasAction } = usePermission();
   const [visible, setVisible] = useState(false);
   const [editingMemory, setEditingMemory] = useState<Memory | null>(null);
   const [form] = Form.useForm<MemoryFormData>();
@@ -49,6 +45,8 @@ const MemoryForm = forwardRef<MemoryFormRef, MemoryFormProps>(({
 
   /** Open modal with optional data */
   const handleOpen = (memory?: Memory | null) => {
+    const action = memory ? 'business.memory:update_config' : 'business.memory:create_config'
+    if (!hasAction(action)) return
     if (memory) {
       setEditingMemory(memory);
       /** Set form values */
@@ -63,6 +61,8 @@ const MemoryForm = forwardRef<MemoryFormRef, MemoryFormProps>(({
   };
   /** Save configuration */
   const handleSave = () => {
+    const action = editingMemory ? 'business.memory:update_config' : 'business.memory:create_config'
+    if (!hasAction(action)) return
     form
       .validateFields()
       .then(() => {

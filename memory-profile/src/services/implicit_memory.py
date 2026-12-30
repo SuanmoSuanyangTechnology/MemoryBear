@@ -8,6 +8,7 @@ from typing import TYPE_CHECKING, Any
 from uuid import UUID
 
 from src.common.errors import BizCode, LocalizedProfileError, ProfileError
+from src.common.normalization import datetime_to_epoch_ms
 from src.repositories.implicit_memory import ImplicitMemoryRepository
 
 if TYPE_CHECKING:
@@ -93,6 +94,8 @@ class ImplicitMemoryService:
         end_date: datetime | None,
     ) -> list[Any]:
         profile = await self._required_profile(end_user_id=end_user_id, workspace_id=workspace_id)
+        start_ms = datetime_to_epoch_ms(start_date)
+        end_ms = datetime_to_epoch_ms(end_date)
         result = []
         for preference in profile.get("preferences", []):
             if (
@@ -102,16 +105,13 @@ class ImplicitMemoryService:
                 continue
             if tag_category and preference.get("category") != tag_category:
                 continue
-            if start_date or end_date:
-                created_at_ts = preference.get("created_at")
-                if created_at_ts:
-                    # Intentionally retain the original process-local conversion.
-                    # Adding ISO parsing or UTC normalization changes old results.
-                    created = datetime.fromtimestamp(created_at_ts / 1000)
-                    if start_date and created < start_date:
-                        continue
-                    if end_date and created > end_date:
-                        continue
+            # Historical tags without a timestamp remain visible, as before.
+            created_ms = preference.get("created_at")
+            if created_ms is not None:
+                if start_ms is not None and created_ms < start_ms:
+                    continue
+                if end_ms is not None and created_ms > end_ms:
+                    continue
             result.append(preference)
         return result
 

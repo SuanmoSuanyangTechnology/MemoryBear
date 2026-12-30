@@ -6,6 +6,7 @@ from typing import Annotated, Literal
 from uuid import UUID
 
 from fastapi import APIRouter, BackgroundTasks, Depends, Query, Request
+from mem_permission.enforcement import require_tenant_read
 
 from src.common.external_api import external_api
 from src.common.memory_privacy import check_memory_privacy
@@ -16,6 +17,7 @@ from src.middleware.identity import require_memory_context
 from src.modules.dashboard.handler import DashboardHandler
 from src.modules.dashboard.schemas import GenerateRAGProfileRequest, MemoryCountsRequest
 from src.modules.dashboard.tasks import publish_dashboard_tasks
+from src.permission_runtime import require_tenant_menu
 from src.schemas.dashboard import (
     ChunkInsightData,
     ChunkSummaryData,
@@ -30,13 +32,33 @@ from src.schemas.operations import RAGProfileResult
 
 router = APIRouter(prefix="/dashboard", tags=["Dashboard"])
 Context = Annotated[MemoryPrincipal, Depends(require_memory_context)]
+_USER_MEMORY = Depends(
+    require_tenant_menu("business.user_memory", resource_guard="current_workspace")
+)
 
 
 def _handler(request: Request) -> DashboardHandler:
     return DashboardHandler(request.app.state.runtime)
 
 
-@router.get("/end_users", response_model=ApiResponse[EndUsersData])
+_list_permission = require_tenant_read(
+    ("business.memory_verification", None, None),
+    ("business.user_memory", None, None),
+    ("tenant.settings_keys", None, None),
+    ("business.memory", None, None),
+    ("business.brain_memory", None, None),
+    resource_guard="current_workspace",
+)
+
+
+_HOME = Depends(require_tenant_menu("business.home", resource_guard="current_workspace"))
+
+
+@router.get(
+    "/end_users",
+    response_model=ApiResponse[EndUsersData],
+    dependencies=[Depends(_list_permission)],
+)
 @external_api
 async def end_users(
     request: Request,
@@ -48,9 +70,12 @@ async def end_users(
     label: str | None = None,
     workspace_id: UUID | None = None,
     include_privacy_mode: bool = True,
+    sort: Literal["default", "total", "usage", "name"] = "default",
+    order: Literal["asc", "desc"] | None = None,
 ):
     response = await _handler(request).dispatch(
-        "end_users", context, page, pagesize, keyword, label, workspace_id, include_privacy_mode
+        "end_users", context, page, pagesize, keyword, label, workspace_id, include_privacy_mode,
+        sort, order,
     )
     if isinstance(response, ApiResponse) and response.data["items"]:
         end_user_ids = list(dict.fromkeys(item["end_user_id"] for item in response.data["items"]))
@@ -60,7 +85,11 @@ async def end_users(
     return response
 
 
-@router.get("/total_memory_count", response_model=ApiResponse[TotalMemoryData])
+@router.get(
+    "/total_memory_count",
+    response_model=ApiResponse[TotalMemoryData],
+    dependencies=[_USER_MEMORY],
+)
 @external_api
 async def total_memory_count(request: Request, context: Context, end_user_id: str | None = None):
     return await _handler(request).dispatch("total_memory", context, end_user_id)
@@ -72,7 +101,11 @@ async def end_user_memory_counts(request: Request, context: Context, body: Memor
     return await _handler(request).dispatch("counts", context, body.end_user_ids)
 
 
-@router.get("/memory_increment_daily", response_model=ApiResponse[MemoryIncrementData])
+@router.get(
+    "/memory_increment_daily",
+    response_model=ApiResponse[MemoryIncrementData],
+    dependencies=[_HOME],
+)
 @external_api
 async def memory_increment_daily(
     request: Request, context: Context, start_time: int, end_time: int
@@ -80,7 +113,11 @@ async def memory_increment_daily(
     return await _handler(request).dispatch("increments", context, start_time, end_time)
 
 
-@router.get("/rag_content", response_model=ApiResponse[RAGContentData])
+@router.get(
+    "/rag_content",
+    response_model=ApiResponse[RAGContentData],
+    dependencies=[_USER_MEMORY],
+)
 @check_memory_privacy
 async def rag_content(
     request: Request,
@@ -108,7 +145,11 @@ async def rag_content(
     )
 
 
-@router.get("/chunk_summary_tag", response_model=ApiResponse[ChunkSummaryData])
+@router.get(
+    "/chunk_summary_tag",
+    response_model=ApiResponse[ChunkSummaryData],
+    dependencies=[_USER_MEMORY],
+)
 @check_memory_privacy
 async def chunk_summary_tag(
     request: Request, context: Context, end_user_id: str, limit: int = 15, max_tags: int = 10
@@ -116,13 +157,17 @@ async def chunk_summary_tag(
     return await _handler(request).dispatch("summary", context, end_user_id)
 
 
-@router.get("/chunk_insight", response_model=ApiResponse[ChunkInsightData])
+@router.get(
+    "/chunk_insight",
+    response_model=ApiResponse[ChunkInsightData],
+    dependencies=[_USER_MEMORY],
+)
 @check_memory_privacy
 async def chunk_insight(request: Request, context: Context, end_user_id: str, limit: int = 15):
     return await _handler(request).dispatch("insight", context, end_user_id)
 
 
-@router.get("/dashboard_data", response_model=ApiResponse[DashboardData])
+@router.get("/dashboard_data", response_model=ApiResponse[DashboardData], dependencies=[_HOME])
 @external_api
 async def dashboard_data(
     request: Request,

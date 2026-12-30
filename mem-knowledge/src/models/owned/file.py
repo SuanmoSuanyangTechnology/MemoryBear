@@ -2,11 +2,12 @@
 
 import uuid
 
-from sqlalchemy import Column, DateTime, ForeignKey, Index, Integer, String
+from sqlalchemy import ARRAY, Column, DateTime, ForeignKey, Index, Integer, String, Text
 from sqlalchemy.dialects.postgresql import UUID
 
 from ...infrastructure.database.manager import KnowledgeBase
 from ...utils.datetime_utils import utcnow_naive
+from .chunk_jobs import JobLease
 
 FILE_ROLE_SOURCE = "source"
 FILE_ROLE_DERIVED_IMAGE = "derived_image"
@@ -64,6 +65,16 @@ class File(KnowledgeBase):
         comment="documents.id for a derived image asset",
     )
     created_at = Column(DateTime, default=utcnow_naive)
+
+
+class FileCleanup(JobLease, KnowledgeBase):
+    """与无引用文件登记的删除同时落库，最后一个对象删除确认后移除。"""
+
+    __tablename__ = "knowledge_file_cleanups"
+    file_id = Column(UUID(as_uuid=True), primary_key=True)
+    knowledge_id = Column(UUID(as_uuid=True), nullable=False)
+    storage_keys = Column(ARRAY(Text), nullable=False)
+    __table_args__ = (Index("ix_knowledge_file_cleanups_due", "next_at", "lease_expires_at"),)
 
 
 class UploadFingerprint(KnowledgeBase):

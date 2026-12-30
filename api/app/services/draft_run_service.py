@@ -37,13 +37,14 @@ from app.i18n.exceptions import get_current_locale
 from app.integrations.knowledge.context_factory import build_app_knowledge_context
 from app.integrations.knowledge.contracts import KnowledgeRetrievalSource
 from app.integrations.knowledge.runtime import get_knowledge_retriever
+from app.integrations.model.runtime import get_model_service_client
 from app.integrations.model.errors import ModelInvokeFailedError
 from app.schemas.chunk_schema import RetrieveType
 from app.schemas.knowledge_retrieval_schema import KnowledgeRetrievalRequest
-from app.db import get_async_db_context
+from app.db import end_read_transaction, get_async_db_context
 from app.models import App, AgentConfig, ModelConfig, Message, Conversation, Knowledge
 from app.models.agent_execution_model import AgentExecution
-from app.models.annotation_model import AppAnnotation, AppAnnotationHitLog, AppAnnotationSetting
+from app.models.annotation_model import AppAnnotation, AppAnnotationSetting
 from app.models.appshare_model import AppShare
 from app.models.file_metadata_model import FileMetadata
 from app.models.knowledgeshare_model import KnowledgeShare
@@ -68,6 +69,7 @@ from app.services.multimodal_service import (
 from app.services.tool_orchestrator import ToolOrchestrator
 from app.core.memory.retrieval_trace.tool_steps import (
     ToolStepCollector,
+    apply_reasoning_event,
     apply_text_event,
     apply_tool_event,
     merge_tool_steps,
@@ -922,12 +924,6 @@ class AgentRunService:
 
             await db.commit()
 
-    async def _record_api_key_usage_async(self, api_key_id: uuid.UUID | None) -> bool:
-        if not api_key_id:
-            return False
-        async with get_async_db_context() as db:
-            return await ModelApiKeyService.record_api_key_usage_bridge_async(db, api_key_id)
-
     def _build_debug_id(self) -> str:
         """生成可用于日志和 SSE 对齐的错误追踪 ID。"""
         return f"err_{uuid.uuid4().hex[:12]}"
@@ -1202,29 +1198,14 @@ class AgentRunService:
                 return None
 
             async with get_async_db_context() as db:
-                annotation = await db.get(AppAnnotation, best_match.id)
-                if not annotation:
-                    return None
-                annotation.hit_count = int(annotation.hit_count or 0) + 1
-                db.add(
-                    AppAnnotationHitLog(
-                        annotation_id=annotation.id,
-                        app_id=app_id or annotation.app_id,
-                        source=source,
-                        query=message,
-                        matched_question=annotation.question,
-                        answer=annotation.answer,
-                        similarity=best_similarity,
-                    )
+                return await db.run_sync(
+                    AnnotationService.record_hit,
+                    app_id=app_id,
+                    annotation_id=best_match.id,
+                    query=message,
+                    similarity=best_similarity,
+                    source=source,
                 )
-                await db.commit()
-
-            return {
-                "annotation_id": str(best_match.id),
-                "question": best_match.question,
-                "answer": best_match.answer,
-                "similarity": best_similarity,
-            }
         except Exception as e:
             logger.warning(f"标注匹配检查失败: {e}")
             return None
@@ -1711,6 +1692,13 @@ class AgentRunService:
                 agent_config=agent_config,
                 model_parameters_override=model_parameters_override,
             )
+            ModelParameterMerger.apply_thinking_default(
+                effective_params,
+                api_key_config.get("features"),
+                getattr(model_config, "config", None),
+                getattr(agent_config, "model_parameters", None),
+                model_parameters_override,
+            )
 
             if sub_agent:
                 variables = self.prepare_variables_for_cluster(variables, agent_config.variables)
@@ -1923,6 +1911,8 @@ class AgentRunService:
             )
             use_agent_mode = ModelFeature.FUNCTION_CALL in features
             orchestrator_node_executions = []
+            if self._uses_async_session():
+                await end_read_transaction(self.db, "agent_run.before_tool_orchestrator")
             if not use_agent_mode and tools:
                 # 弱模型：用 ReAct prompt 驱动多轮工具调用，将轨迹注入 system_prompt
                 system_prompt, orchestrator_node_executions = await ToolOrchestrator.create_and_run(
@@ -1996,6 +1986,9 @@ class AgentRunService:
                 )
 
             # 8. 调用 Agent（支持多模态）
+            # Return the read connection to the pool before waiting on the model.
+            if self._uses_async_session():
+                await end_read_transaction(self.db, "agent_run.before_llm")
             result = await agent.chat(
                 message=llm_message,
                 history=history,
@@ -2008,7 +2001,6 @@ class AgentRunService:
 
             elapsed_time = time.time() - start_time
 
-            await self._record_api_key_usage_async(api_key_config.get("api_key_id"))
 
             # 9. 生成 TTS audio_url（在保存消息前生成，以便一并存入 meta_data）
             audio_url = await self._generate_tts(
@@ -2056,13 +2048,15 @@ class AgentRunService:
                     provider=api_key_config.get("provider"),
                 )
                 if used_context_engine and not skip_save:
-                    _ctx_kwargs = dict(
-                        features=features_config,
-                        conversation_id=uuid.UUID(conversation_id),
-                        current_provider=api_key_config.get("provider"),
-                        legacy_max_history=settings.AGENT_MAX_HISTORY,
-                        model_config_id=model_config.id,
-                    )
+                    _ctx_kwargs: dict[str, Any] = {
+                        "features": {"context_engine": {"enabled": True}},
+                        "tenant_id": tenant_id,
+                        "workspace_id": workspace_id,
+                        "conversation_id": uuid.UUID(conversation_id),
+                        "current_provider": api_key_config.get("provider"),
+                        "legacy_max_history": settings.AGENT_MAX_HISTORY,
+                        "model_config_id": model_config.id,
+                    }
                     async def _run_after_turn(kwargs=_ctx_kwargs):
                         async with get_async_db_context() as db2:
                             await ContextEngineManager(db2).after_app_turn(**kwargs)
@@ -2271,6 +2265,13 @@ class AgentRunService:
                 model_config=model_config,
                 agent_config=agent_config,
                 model_parameters_override=model_parameters_override,
+            )
+            ModelParameterMerger.apply_thinking_default(
+                effective_params,
+                api_key_config.get("features"),
+                getattr(model_config, "config", None),
+                getattr(agent_config, "model_parameters", None),
+                model_parameters_override,
             )
 
             items_params = variables
@@ -2487,6 +2488,8 @@ class AgentRunService:
             )
             use_agent_mode = ModelFeature.FUNCTION_CALL in features
             orchestrator_node_executions = []
+            if self._uses_async_session():
+                await end_read_transaction(self.db, "agent_run.before_tool_orchestrator")
             if not use_agent_mode and tools:
                 # 弱模型：用 ReAct prompt 驱动多轮工具调用，将轨迹注入 system_prompt
                 system_prompt, orchestrator_node_executions = await ToolOrchestrator.create_and_run(
@@ -2638,7 +2641,11 @@ class AgentRunService:
                     total_tokens = chunk
                 elif isinstance(chunk, dict) and chunk.get("type") == "reasoning":
                     full_reasoning += chunk["content"]
-                    yield self._format_sse_event("reasoning", {"content": chunk["content"]})
+                    # 思考也是时间线步骤：与正文/工具共用同一 collector。
+                    _reasoning_payload = apply_reasoning_event(
+                        tool_steps, {"content": chunk["content"]}
+                    )
+                    yield self._format_sse_event("reasoning", _reasoning_payload)
                 elif isinstance(chunk, dict) and chunk.get("type") == "node_executions":
                     node_executions = chunk.get("data", [])
                     tool_steps.reconcile(node_executions)
@@ -2692,7 +2699,6 @@ class AgentRunService:
                 await text_queue.put(None)
 
             elapsed_time = time.time() - start_time
-            await self._record_api_key_usage_async(api_key_config.get("api_key_id"))
 
             if sub_agent:
                 # 带上 execution_id：编排层/前端据此把"先建的区块"与真实子执行记录对上
@@ -2736,13 +2742,15 @@ class AgentRunService:
                     provider=api_key_config.get("provider"),
                 )
                 if used_context_engine and not skip_save:
-                    _ctx_kwargs = dict(
-                        features=features_config,
-                        conversation_id=uuid.UUID(conversation_id),
-                        current_provider=api_key_config.get("provider"),
-                        legacy_max_history=settings.AGENT_MAX_HISTORY,
-                        model_config_id=_model_config_id,
-                    )
+                    _ctx_kwargs: dict[str, Any] = {
+                        "features": {"context_engine": {"enabled": True}},
+                        "tenant_id": tenant_id,
+                        "workspace_id": workspace_id,
+                        "conversation_id": uuid.UUID(conversation_id),
+                        "current_provider": api_key_config.get("provider"),
+                        "legacy_max_history": settings.AGENT_MAX_HISTORY,
+                        "model_config_id": _model_config_id,
+                    }
                     async def _run_after_turn(kwargs=_ctx_kwargs):
                         async with get_async_db_context() as db2:
                             await ContextEngineManager(db2).after_app_turn(**kwargs)
@@ -2793,17 +2801,7 @@ class AgentRunService:
             if not sub_agent:
                 end_data["suggested_questions"] = suggested_questions
                 end_data["audio_url"] = stream_audio_url
-                # 检查TTS是否已完成（非阻塞，不取消任务）
-                audio_status = "pending"
-                if tts_task is not None and tts_task.done():
-                    # 任务已完成，检查是否有异常
-                    try:
-                        tts_task.result()
-                        audio_status = "completed"
-                    except Exception as e:
-                        logger.warning(f"TTS任务异常: {e}")
-                        audio_status = "failed"
-                end_data["audio_status"] = audio_status if stream_audio_url else None
+                end_data["audio_status"] = self._tts_status(tts_task) if stream_audio_url else None
             yield self._format_sse_event("end", end_data)
 
             logger.info(
@@ -3491,6 +3489,14 @@ class AgentRunService:
             logger.warning(f"生成建议问题失败: {e}")
             return []
 
+    @staticmethod
+    def _tts_status(task: asyncio.Task | None) -> str:
+        if task is None or not task.done():
+            return "pending"
+        if task.cancelled() or task.exception() is not None or task.result() is False:
+            return "failed"
+        return "completed"
+
     async def _generate_tts(
             self,
             features_config: Dict[str, Any],
@@ -3509,7 +3515,6 @@ class AgentRunService:
         from app.services.file_storage_service import FileStorageService, generate_file_key
 
         provider = api_key_config.get("provider", "openai")
-        api_key = api_key_config.get("api_key")
         api_base = api_key_config.get("api_base")
         voice = tts_config.get("voice")
         file_ext, content_type = ".mp3", "audio/mpeg"
@@ -3539,7 +3544,14 @@ class AgentRunService:
         async def _stream_to_storage():
             try:
                 storage_service = FileStorageService()
-                if is_dashscope:
+                api_key = api_key_config.get("api_key")
+                if api_key is None:
+                    if tenant_id is None:
+                        raise ValueError("平台语音缺少调用租户")
+                    stream = get_model_service_client().speech(
+                        api_key_config, text, voice or "alloy", tenant_id, workspace_id
+                    )
+                elif is_dashscope:
                     stream = self._tts_dashscope_stream(
                         api_key=api_key,
                         text=text,
@@ -3570,7 +3582,7 @@ class AgentRunService:
                 )
                 logger.debug(f"TTS 流式写入完成，provider={provider}, file_key={file_key}")
             except Exception as e:
-                logger.warning(f"TTS 流式写入失败: {e}")
+                logger.warning("TTS 流式写入失败: %s", type(e).__name__)
                 await self._update_tts_file_metadata_async(
                     file_id=file_id,
                     status="failed",
@@ -3599,7 +3611,6 @@ class AgentRunService:
         from app.services.file_storage_service import FileStorageService, generate_file_key
 
         provider = api_key_config.get("provider", "openai")
-        api_key = api_key_config.get("api_key")
         api_base = api_key_config.get("api_base")
         voice = tts_config.get("voice")
         file_ext, content_type = ".mp3", "audio/mpeg"
@@ -3627,7 +3638,14 @@ class AgentRunService:
         async def _run():
             try:
                 storage_service = FileStorageService()
-                if is_dashscope:
+                api_key = api_key_config.get("api_key")
+                if api_key is None:
+                    if tenant_id is None:
+                        raise ValueError("平台语音缺少调用租户")
+                    audio_stream = get_model_service_client().speech(
+                        api_key_config, text_queue, voice or "alloy", tenant_id, workspace_id
+                    )
+                elif is_dashscope:
                     audio_stream = self._tts_dashscope_stream_from_queue(
                         api_key=api_key,
                         voice=voice or "longxiaochun",
@@ -3656,11 +3674,12 @@ class AgentRunService:
                 )
                 logger.debug(f"TTS 流式合成完成，provider={provider}, file_key={file_key}")
             except Exception as e:
-                logger.warning(f"TTS 流式合成失败: {e}")
+                logger.warning("TTS 流式合成失败: %s", type(e).__name__)
                 await self._update_tts_file_metadata_async(
                     file_id=file_id,
                     status="failed",
                 )
+                return False
 
         task = asyncio.create_task(_run())
         return audio_url, task
@@ -4086,7 +4105,7 @@ class AgentRunService:
 
         # 简化成本估算：暂时返回 None
         # TODO: 实现基于模型名称或配置的成本估算
-        # 需要从 ModelApiKey 获取实际的模型名称，或者在 ModelConfig 中添加 model 字段
+        # 需要从运行期模型 Key 获取实际的模型名称，或者在 ModelConfig 中添加 model 字段
         return None
 
     def _with_parameters(self, agent_config: AgentConfig, parameters: Dict[str, Any]) -> tuple[AgentConfig, Any]:
@@ -4279,13 +4298,16 @@ class AgentRunService:
                         if event_type == "reasoning" and event_data:
                             reasoning_chunk = event_data.get("content", "")
                             full_reasoning += reasoning_chunk
-                            await event_queue.put(self._format_sse_event("model_reasoning", {
+                            _reasoning_payload = apply_reasoning_event(tool_steps, {
                                 "model_index": idx,
                                 "model_config_id": model_config_id,
                                 "label": model_label,
                                 "conversation_id": returned_conversation_id,
                                 "content": event_data.get("content", "")
-                            }))
+                            })
+                            await event_queue.put(self._format_sse_event(
+                                "model_reasoning", _reasoning_payload
+                            ))
 
                         # 转发工具调用事件（带模型标识）
                         if event_type == "tool_start" and event_data:
@@ -4654,7 +4676,7 @@ class AgentRunService:
                                         "completion_tokens": 0,
                                         "total_tokens": r.get("total_tokens", 0) or 0,
                                     },
-                                    "reasoning": r.get("reasoning_content") or "",
+                                    "reasoning_content": r.get("reasoning_content") or None,
                                     "audio_url": r.get("audio_url"),
                                     "citations": r.get("citations", []),
                                     "suggested_questions": r.get("suggested_questions", []),
@@ -5048,7 +5070,11 @@ class AgentRunService:
                 )
             elif event_type == "reasoning" and event_data:
                 full_reasoning += event_data.get("content", "")
-                yield event_str
+                # 喂本地 collector，使新版本的 meta_data 带上同一份思考步骤，
+                # 并把 `seq` 写回（重组帧，不直接转发）。
+                yield self._format_sse_event(
+                    "reasoning", apply_reasoning_event(tool_steps, event_data)
+                )
             elif event_type == "tool_start" or event_type == "tool_end" or event_type == "tool_error":
                 # 喂本地 collector，使新版本的 meta_data 带上同一份工具步骤，
                 # 并让后续正文开新文本段（与正式对话口径一致）。

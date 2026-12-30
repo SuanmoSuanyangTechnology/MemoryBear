@@ -7,8 +7,11 @@ from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI
+from redbear_model.bindings import client as references
+from redbear_model.bindings import community
+from redbear_model.bindings.api import install as install_model_references
 
-from src.bootstrap import get_settings
+from src.bootstrap import get_settings, resolve_bootstrap_paths
 from src.common.external_api import verify_external_api_contract
 from src.common.observability import setup_logging
 from src.common.observability.runtime_metrics import start_tracemalloc
@@ -26,6 +29,7 @@ from src.middleware.metrics import HttpMetricsMiddleware
 from src.middleware.request_logging import RequestLoggingMiddleware
 from src.middleware.trace import TraceIdMiddleware
 from src.modules import router as modules_router
+from src.modules.emotion_analytics import admin_router as emotion_analytics_admin_router
 from src.modules.mcp import create_memory_mcp
 from src.runtime import ProfileRuntime
 from src.storage.bootstrap import ensure_storage_indexes
@@ -77,6 +81,7 @@ def create_app(
 
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
+        await references.activate(app.state.reference_host)
         # A failed refresh start degrades hot reload only; channel-1 auth keeps
         # the rules loaded so far, so startup must not be blocked by it.
         if gateway_auth is not None and hasattr(gateway_auth, "start"):
@@ -134,7 +139,28 @@ def create_app(
         application.add_middleware(RequestLoggingMiddleware)
 
     application.router.routes.append(mcp_route)
+    reference_host = (
+        community.load(
+            "memory", mode=resolved_settings.deployment_mode,
+            root=resolve_bootstrap_paths().repository_root,
+        )
+        if resolved_settings.memory_auth_mode == "direct" else None
+    )
+    install_model_references(
+        application, "memory", lambda request: request.app.state.runtime.postgres.session(),
+        host=reference_host,
+    )
     application.include_router(modules_router)
+    # The management face arrives with its /api prefix preserved by the gateway, so
+    # its codes and denominators are decided by the route, not by a caller value.
+    application.include_router(emotion_analytics_admin_router)
+    # 权限声明启动对账：本服务挂出的编码必须能在目录里解析，对不上拒绝启动。
+    from src.permission_runtime import validate_route_declarations
+
+    permission_problems = validate_route_declarations(application)
+    if permission_problems:
+        detail = "\n".join(f"  - {item}" for item in permission_problems)
+        raise RuntimeError(f"权限依赖声明与权限目录不一致，拒绝启动：\n{detail}")
     # Public (API-key reachable) endpoints are an external contract: compare
     # their request parameters with the committed snapshot once, at startup.
     verify_external_api_contract(modules_router.routes)

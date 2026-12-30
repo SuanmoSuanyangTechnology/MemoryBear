@@ -19,6 +19,7 @@ from app.services.model_service import ModelApiKeyService, ModelConfigService
 from app.services.multi_agent_orchestrator import MultiAgentOrchestrator
 from app.core.exceptions import ResourceNotFoundException, BusinessException
 from app.core.error_codes import BizCode
+from app.services.app_version import advance_version, commit_snapshot
 from app.core.logging_config import get_business_logger
 from app.models import AppRelease
 from app.services.multi_agent_release_resolver import (
@@ -29,6 +30,7 @@ from app.models.annotation_model import HitLogSource
 from app.core.memory.retrieval_trace.tool_steps import (
     ToolStepCollector,
     apply_agent_event,
+    apply_reasoning_event,
     apply_text_event,
     apply_tool_event,
     merge_tool_steps,
@@ -213,6 +215,7 @@ class MultiAgentService:
         if not app:
             raise ResourceNotFoundException("应用", str(app_id))
 
+        version = advance_version(self.db, app_id, app.config_version)
         # 2. 检查是否已有有效配置
         existing = self.db.scalars(
             select(MultiAgentConfig)
@@ -269,8 +272,7 @@ class MultiAgentService:
         )
 
         self.db.add(config)
-        self.db.commit()
-        self.db.refresh(config)
+        commit_snapshot(self.db, config, version)
 
         logger.info(
             "创建多 Agent 配置成功",
@@ -328,7 +330,8 @@ class MultiAgentService:
         if not config:
             return None
 
-        #兼容代码
+        # Read-time enrichment must never flush changes to the draft.
+        self.db.expunge(config)
         if not config.default_model_config_id:
             master_release = self.db.get(AppRelease, config.master_agent_id)
             config.default_model_config_id = master_release.default_model_config_id if master_release else None
@@ -536,6 +539,7 @@ class MultiAgentService:
         Returns:
             更新后的配置
         """
+        version = advance_version(self.db, app_id, data.config_version)
         config = self.get_config(app_id)
         newConfig = self.check_config_data(app_id, data)
         if not config:
@@ -546,8 +550,7 @@ class MultiAgentService:
             if config.sub_agents is None:
                 config.sub_agents = []
             self.db.add(config)
-            self.db.commit()
-            self.db.refresh(config)
+            commit_snapshot(self.db, config, version)
             logger.info(
                 "创建多 Agent 配置成功",
                 extra={
@@ -570,8 +573,7 @@ class MultiAgentService:
         # 直接赋值（与 execution_config 的"非空才替换"不同：能力面显式置空即用户意图）
         config.supervisor_config = newConfig.supervisor_config
         config.aggregation_strategy = newConfig.aggregation_strategy or config.aggregation_strategy
-        self.db.commit()
-        self.db.refresh(config)
+        commit_snapshot(self.db, config, version)
 
         logger.info(
             "更新多 Agent 配置成功",
@@ -583,7 +585,7 @@ class MultiAgentService:
 
         return config
 
-    def delete_config(self, app_id: uuid.UUID) -> None:
+    def delete_config(self, app_id: uuid.UUID, *, config_version: int) -> None:
         """删除多 Agent 配置
 
         Args:
@@ -593,6 +595,7 @@ class MultiAgentService:
         if not config:
             raise ResourceNotFoundException("多 Agent 配置", str(app_id))
 
+        advance_version(self.db, app_id, config_version)
         # 逻辑删除多 Agent 配置
         config.is_active = False
         self.db.commit()
@@ -610,6 +613,7 @@ class MultiAgentService:
         app_id: uuid.UUID,
         request: MultiAgentRunRequest,
         source: str = HitLogSource.CONSOLE,
+        draft_config: MultiAgentConfig | None = None,
     ) -> dict:
         """运行多 Agent 任务
 
@@ -621,8 +625,7 @@ class MultiAgentService:
         Returns:
             执行结果
         """
-        # 1. 获取配置（运行面 self.db 为 AsyncSession，须走异步读取）
-        config = await self.get_config_async(app_id)
+        config = draft_config or await self.get_config_async(app_id)
         if not config:
             raise ResourceNotFoundException("多 Agent 配置", str(app_id))
 
@@ -764,6 +767,7 @@ class MultiAgentService:
         storage_type :str,
         user_rag_memory_id :str = "",
         source: str = HitLogSource.CONSOLE,
+        draft_config: MultiAgentConfig | None = None,
     ):
         """运行多 Agent 任务（流式返回）
 
@@ -775,8 +779,7 @@ class MultiAgentService:
         Yields:
             SSE 格式的事件流
         """
-        # 1. 获取配置
-        config = await self.get_config_async(app_id)
+        config = draft_config or await self.get_config_async(app_id)
         if not config:
             raise ResourceNotFoundException("多 Agent 配置", str(app_id))
 
@@ -784,6 +787,7 @@ class MultiAgentService:
             raise BusinessException("多 Agent 配置已禁用", BizCode.NOT_FOUND)
 
         full_content = ""
+        full_reasoning = ""
         total_tokens = 0
         # 主管自身的工具调用（子 Agent 的工具到不了这条流），按到达顺序收集，
         # 保证刷新后时间线与流式时一致。
@@ -900,6 +904,28 @@ class MultiAgentService:
                     yield f"event: {_event_name}\ndata: {json.dumps(_reduced, ensure_ascii=False)}\n\n"
                     continue
 
+            if _event_name == "reasoning" and "data:" in event:
+                # 思考也是时间线步骤（主管自身的思考）：解析 → 归约 → 重发，
+                # 每段思考带上 `seq`，并累加供 meta_data.reasoning_content 落库。
+                try:
+                    _payload = json.loads(event.split("data: ", 1)[1].strip())
+                except Exception:
+                    yield event
+                else:
+                    if any(
+                        _k in _payload
+                        for _k in (
+                            "execution_id", "parent_execution_id",
+                            "orchestration_mode", "agent_id", "agent_name",
+                        )
+                    ):
+                        yield event
+                    else:
+                        full_reasoning += str(_payload.get("content") or "")
+                        _reduced = apply_reasoning_event(tool_steps, _payload)
+                        yield f"event: reasoning\ndata: {json.dumps(_reduced, ensure_ascii=False)}\n\n"
+                continue
+
             if _event_name == "message" and "data:" in event:
                 # 正文同样重组帧：`seq` 标记本 chunk 所属的文本段，客户端据此把正文
                 # 与工具步骤交错排布。正文只认集群级的 `message` 事件：子 Agent 的
@@ -955,6 +981,7 @@ class MultiAgentService:
         _result.message_id = message_id
         _result.user_message_id = user_message_id
         _result.full_content = full_content
+        _result.full_reasoning = full_reasoning
         _result.total_tokens = total_tokens
         _result.assistant_meta = merge_tool_steps({
             "elapsed_time": elapsed_time,
@@ -1535,6 +1562,7 @@ class MultiAgentService:
         orchestrator = await MultiAgentOrchestrator.create(self.db, resolved_config)
 
         full_content = ""
+        full_reasoning = ""
         usage: Dict[str, Any] = {}
         end_extras: Dict[str, Any] = {}
         tool_steps = ToolStepCollector()
@@ -1594,6 +1622,15 @@ class MultiAgentService:
                 if _ev == "message" and "content" in _data:
                     full_content += _data["content"]
                     event = _sse(_ev, apply_text_event(tool_steps, _data))
+                elif _ev == "reasoning" and "content" in _data and not any(
+                    _k in _data
+                    for _k in (
+                        "execution_id", "parent_execution_id",
+                        "orchestration_mode", "agent_id", "agent_name",
+                    )
+                ):
+                    full_reasoning += str(_data["content"] or "")
+                    event = _sse(_ev, apply_reasoning_event(tool_steps, _data))
                 elif _data and _ev in _TOOL_EVENT_NAMES:
                     event = _sse(_ev, apply_tool_event(tool_steps, _ev, _data))
                 elif _data and _ev in _AGENT_STEP_EVENTS:
@@ -1642,7 +1679,17 @@ class MultiAgentService:
             version=new_version,
             parent_message_id=parent_msg_id,
             meta_data=merge_tool_steps(
-                self._build_regenerate_meta(message_id, usage=usage, extra=end_extras),
+                self._build_regenerate_meta(
+                    message_id,
+                    usage=usage,
+                    extra={
+                        **end_extras,
+                        **(
+                            {"reasoning_content": full_reasoning}
+                            if full_reasoning else {}
+                        ),
+                    },
+                ),
                 tool_steps,
             ),
             message_id=new_message_id,

@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-import logging
+from uuid import uuid4
 
 from sqlalchemy import delete, select, update
 
@@ -30,12 +30,16 @@ from ...rag.wiki.config import (
 from ...rag.wiki.identity import (
     TOPIC_IDENTITY_VERSION,
     TOPIC_MAP_VERSION,
+    normalize_topic_name,
     same_name_target,
     topic_identity,
+    topic_names,
 )
 from ...rag.wiki.ontology import ONTOLOGY_VERSION
 from ...rag.wiki.resolution import planned_ontology
 from ..parser_configuration import document_configuration, knowledge_configuration
+from .catalog import PageCatalog, directory_revision, page_identity
+from .claims import db_now, ensure_live
 from .common import (
     append_log,
     as_uuid,
@@ -43,12 +47,11 @@ from .common import (
     lock_document,
     lock_documents,
     lock_knowledge,
+    record_page_plan,
     require_round,
     settle_progress,
 )
 from .state import affected_page_ids, dirty_pages
-
-logger = logging.getLogger(__name__)
 
 
 def _can_reuse_plan(state):
@@ -70,9 +73,11 @@ def load_map(session, delivery, *, failure_limit=None):
         delivery["requested_version"],
         allow_inactive=delivery["operation"] == "retract",
     )
-    if (state.task_id != delivery["task_id"] or
-            (delivery.get("batch_id") and str(state.batch_id) != delivery["batch_id"])):
+    batch_id = str(state.batch_id) if state.batch_id else None
+    if state.task_id != delivery["task_id"] or batch_id != delivery.get("batch_id"):
         raise WikiSuperseded("WIKI_TASK_SUPERSEDED", retryable=False)
+    if delivery.get("batch_id"):
+        ensure_live(state, db_now(session))
     if state.operation != delivery["operation"]:
         raise WikiSuperseded("WIKI_OPERATION_SUPERSEDED", retryable=False)
     if state.status in {"ready", "skipped", "failed"}:
@@ -91,8 +96,7 @@ def load_map(session, delivery, *, failure_limit=None):
     state.config_hash = config_hash
     state.status = "running"
     state.publish_confirmed = True
-    document.run = 1
-    document.progress = max(0.0, state.last_progress)
+    state.last_progress = max(0.0, state.last_progress)
     config = read_wiki_config(parser_config)
     return {
         **{k: str(v) for k, v in scope.items()},
@@ -145,13 +149,14 @@ def load_plan(session, state):
     return {"topics": topics, "summary_id": summary_id, "total": len(tasks)}
 
 
-def _folder(session, scope, path):
+def _folder(session, scope, path, folders=None):
     parent_id = None
     for name in path[:2]:
         normalized = normalize_name(name)
         if normalized in TYPE_GROUP_NAMES:
             continue
-        folder = session.scalar(
+        key = (parent_id, normalized)
+        folder = folders.get(key) if folders is not None else session.scalar(
             select(WikiFolder).where(
                 WikiFolder.kb_id == scope["kb_id"],
                 WikiFolder.parent_id == parent_id,
@@ -161,12 +166,35 @@ def _folder(session, scope, path):
         if folder is None:
             folder = WikiFolder(**scope, parent_id=parent_id, name=name, normalized_name=normalized)
             session.add(folder)
-            session.flush()
+            if folders is not None:
+                # 新目录需要立即获得 ID，其余待写页面留到文档结束时批量刷入。
+                session.flush([folder])
+                folders[key] = folder
+            else:
+                session.flush()
         parent_id = folder.id
     return parent_id
 
 
-def _assign_missing_folder(session, scope, page, candidate):
+def _page_for_candidate(session, scope, candidate, document_id, catalog: PageCatalog):
+    page = catalog.match(candidate, document_id)
+    if page is None:
+        key = fingerprint([
+            TOPIC_IDENTITY_VERSION, *topic_identity(candidate["kind"], candidate["name"]),
+            candidate.get("semantic_type"),
+        ])
+        page = catalog.by_key.get(key)
+        if page is None:
+            page = WikiPage(
+                **scope, id=uuid4(), canonical_key=key, title=candidate["name"],
+                normalized_name=normalize_topic_name(candidate["name"]),
+                topic_scope=candidate["scope"], page_type=candidate["kind"],
+                semantic_type=candidate.get("semantic_type"),
+                ontology_version=ONTOLOGY_VERSION if candidate.get("semantic_type") else None,
+                aliases=candidate["aliases"],
+            )
+            catalog.add(page)
+            session.add(page)
     if page.folder_id is None:
         if "category_path" not in candidate:
             raise WikiDeferred("WIKI_TAXONOMY_CHANGED", diagnostics={
@@ -174,76 +202,8 @@ def _assign_missing_folder(session, scope, page, candidate):
                 "page_id": str(page.id),
                 "error_message": "页面目录在规划后被移除，当前候选缺少分类结果，需要重新规划",
             })
-        page.folder_id = _folder(session, scope, candidate["category_path"])
+        page.folder_id = _folder(session, scope, candidate["category_path"], catalog.folders)
     return page
-
-
-def _page_for_candidate(session, scope, candidate, document_id):
-    name = normalize_name(candidate["name"])
-    topic_scope = normalize_name(candidate["scope"])
-    names = {name, *(normalize_name(v) for v in candidate["aliases"])}
-    if candidate.get("existing_page_id"):
-        lookup = select(WikiPage).where(
-            WikiPage.id == as_uuid(candidate["existing_page_id"]),
-            WikiPage.kb_id == scope["kb_id"], WikiPage.page_type != "summary",
-        )
-        if not candidate.get("correct_type"):
-            lookup = lookup.where(WikiPage.page_type == candidate["kind"])
-        page = session.scalar(lookup)
-        if page is None:
-            raise WikiDeferred("WIKI_IDENTITY_CHANGED")
-        return _assign_missing_folder(session, scope, page, candidate)
-    existing = []
-    if not candidate.get("disambiguated"):
-        lookup = select(WikiPage).where(
-            WikiPage.kb_id == scope["kb_id"], WikiPage.page_type == candidate["kind"],
-        )
-        if semantic_type := candidate.get("semantic_type"):
-            lookup = lookup.where(
-                WikiPage.semantic_type.is_(None) | (WikiPage.semantic_type == semantic_type)
-            )
-        existing = list(session.scalars(lookup))
-    matches = [
-        page
-        for page in existing
-        if normalize_name(page.topic_scope) == topic_scope
-        and names.intersection({page.normalized_name, *(normalize_name(v) for v in page.aliases)})
-    ]
-    identities = [{"page_id": str(page.id), "kind": page.page_type, "name": page.title,
-                   "canonical_key": page.canonical_key} for page in existing]
-    target = same_name_target(
-        candidate, identities, kb_id=str(scope["kb_id"]), document_id=str(document_id),
-    )
-    if target is not None:
-        page = next(page for page in existing if str(page.id) == target["page_id"])
-        logger.info("Wiki 主题复用 knowledge_id=%s document_id=%s page_id=%s identity=%s",
-                    scope["kb_id"], document_id, page.id,
-                    topic_identity(candidate["kind"], candidate["name"]))
-        return _assign_missing_folder(session, scope, page, candidate)
-    if len(matches) == 1:
-        return _assign_missing_folder(session, scope, matches[0], candidate)
-    key = fingerprint([
-        TOPIC_IDENTITY_VERSION, *topic_identity(candidate["kind"], candidate["name"]),
-    ])
-    page = session.scalar(
-        select(WikiPage).where(WikiPage.kb_id == scope["kb_id"], WikiPage.canonical_key == key)
-    )
-    if page is None:
-        page = WikiPage(
-            **scope,
-            canonical_key=key,
-            title=candidate["name"],
-            normalized_name=name,
-            topic_scope=candidate["scope"],
-            page_type=candidate["kind"],
-            semantic_type=candidate.get("semantic_type"),
-            ontology_version=ONTOLOGY_VERSION if candidate.get("semantic_type") else None,
-            aliases=candidate["aliases"],
-            folder_id=_folder(session, scope, candidate["category_path"]),
-        )
-        session.add(page)
-        session.flush()
-    return _assign_missing_folder(session, scope, page, candidate)
 
 
 def fix_plan(
@@ -251,44 +211,55 @@ def fix_plan(
     planning_revision=None,
 ):
     knowledge, scope = lock_knowledge(session, delivery["kb_id"])
-    parser_config = to_runtime(knowledge_configuration(knowledge))
     document, state = lock_document(session, delivery["kb_id"], delivery["document_id"])
+    return fix_locked_plan(
+        session, knowledge, scope, document, state, delivery, candidates, input_hash,
+        has_text=has_text, document_title=document_title, planning_revision=planning_revision,
+    )
+
+
+def fix_locked_plan(
+    session, knowledge, scope, document, state, delivery, candidates, input_hash, *,
+    has_text, document_title, planning_revision=None, catalog: PageCatalog | None = None,
+):
+    """调用方已按库、文档、状态的顺序锁定本次涉及的全部文档。"""
     require_round(document, state, delivery["requested_version"])
+    parser_config = to_runtime(knowledge_configuration(knowledge))
     if state.plan_ready and state.input_hash != input_hash:
         raise WikiError("WIKI_SOURCE_CHANGED", retryable=False)
     if _can_reuse_plan(state):
         plan = load_plan(session, state)
         mapping = {}
+        page_ids = {topic["page_id"] for topic in plan["topics"]}
         for candidate in candidates:
-            if candidate.get("page_id"):
-                fixed = [topic for topic in plan["topics"]
-                         if topic["page_id"] == candidate["page_id"]]
-                if len(fixed) != 1:
-                    raise WikiDeferred("WIKI_PLAN_CHANGED")
-                mapping[candidate["topic_ref"]] = fixed[0]["page_id"]
+            page_id = candidate.get("page_id") or candidate.get("existing_page_id")
+            if page_id in page_ids:
+                if candidate.get("topic_ref"):
+                    mapping[candidate["topic_ref"]] = page_id
                 continue
-            names = {normalize_name(candidate["name"]),
-                     *(normalize_name(alias) for alias in candidate["aliases"])}
-            matches = [topic for topic in plan["topics"]
-                       if topic["page_id"] == candidate.get("existing_page_id")]
-            if not matches:
-                target = same_name_target(
-                    candidate, plan["topics"], kb_id=str(knowledge.id),
-                    document_id=str(document.id),
-                )
-                if target is not None:
-                    matches = [target]
-            if not matches:
-                matches = [topic for topic in plan["topics"] if (
+            if candidate.get("page_id"):
+                raise WikiDeferred("WIKI_PLAN_CHANGED")
+            # 重投沿用明确的页面归属。按名称或别名找回时必须与首次登记的类型兼容。
+            semantic = candidate.get("semantic_type")
+            compatible = [
+                t for t in plan["topics"]
+                if not semantic or t.get("semantic_type") in (None, semantic)
+            ]
+            target = same_name_target(
+                candidate, compatible, kb_id=str(knowledge.id), document_id=str(document.id),
+            )
+            if target is None:
+                names = topic_names(candidate)
+                matches = [topic for topic in compatible if (
                     topic["kind"] == candidate["kind"]
                     and normalize_name(topic["scope"]) == normalize_name(candidate["scope"])
-                    and names & {normalize_name(topic["title"]),
-                                 *(normalize_name(alias) for alias in topic["aliases"])}
+                    and names & topic_names(topic)
                 )]
-            if len(matches) != 1:
-                raise WikiDeferred("WIKI_PLAN_CHANGED")
+                if len(matches) != 1:
+                    raise WikiDeferred("WIKI_PLAN_CHANGED")
+                target = matches[0]
             if candidate.get("topic_ref"):
-                mapping[candidate["topic_ref"]] = matches[0]["page_id"]
+                mapping[candidate["topic_ref"]] = target["page_id"]
         return {**plan, "topic_pages": mapping}
     if document.file_name != document_title:
         raise WikiDeferred("WIKI_SOURCE_CHANGED")
@@ -297,7 +268,8 @@ def fix_plan(
     if state.mapped_version == state.requested_version:
         raise WikiSuperseded("WIKI_MAP_ALREADY_COMMITTED", retryable=False)
     if planning_revision is not None:
-        current_revision = planning_context(session, knowledge.id)["revision"]
+        catalog = PageCatalog(session, knowledge.id)
+        current_revision = catalog.revision()
         if current_revision != planning_revision:
             raise WikiDeferred("WIKI_TAXONOMY_CHANGED", diagnostics={
                 "stage": "taxonomy_register", "knowledge_id": str(knowledge.id),
@@ -330,7 +302,9 @@ def fix_plan(
             summary.normalized_name = fingerprint(document.file_name)
         new_ids.add(summary.id)
         for candidate in candidates:
-            page = _page_for_candidate(session, scope, candidate, document.id)
+            if catalog is None:
+                catalog = PageCatalog(session, knowledge.id)
+            page = _page_for_candidate(session, scope, candidate, document.id, catalog)
             if candidate.get("topic_ref"):
                 topic_pages[candidate["topic_ref"]] = str(page.id)
             if selected := planned_ontology(candidate):
@@ -351,6 +325,8 @@ def fix_plan(
                     "scope": page.topic_scope,
                 }
             )
+        # 同篇的候选可直接复用刚分配的 UUID，在创建外键任务之前统一落库。
+        session.flush()
     old_ids = affected_page_ids(session, document.id)
     targets = old_ids | new_ids
     session.execute(
@@ -370,14 +346,13 @@ def fix_plan(
                 planned_ontology=ontology_by_page.get(page_id),
             )
         )
-    progress = {"candidate_count": len(topics), "planned_pages": len(targets),
-                "identity_version": TOPIC_MAP_VERSION}
+    progress = {"candidate_count": len(topics), "identity_version": TOPIC_MAP_VERSION}
     if (state.map_progress or {}).get("explicit_page_rerun"):
         progress["explicit_page_rerun"] = True
     state.map_progress = progress
     state.plan_ready, state.input_hash = True, input_hash
     state.stage = "materials"
-    append_log(document, f"Wiki page plan ready: pages={len(targets)}.")
+    record_page_plan(document, state, len(new_ids))
     session.flush()
     return {**load_plan(session, state), "topic_pages": topic_pages}
 
@@ -397,22 +372,16 @@ def load_batch_context(session, kb_id):
 
 
 def planning_context(session, kb_id):
-    pages = [{"page_id": str(row.id), "name": row.title, "kind": row.page_type,
-              "canonical_key": row.canonical_key,
-              "scope": row.topic_scope, "aliases": row.aliases,
-              "description": row.summary, "status": row.status,
-              "semantic_type": row.semantic_type, "type_evidence": row.type_evidence or [],
-              "folder_id": str(row.folder_id) if row.folder_id else None}
-             for row in session.execute(select(
-                 WikiPage.id, WikiPage.title, WikiPage.page_type, WikiPage.topic_scope,
-                 WikiPage.aliases, WikiPage.folder_id, WikiPage.summary, WikiPage.status,
-                 WikiPage.canonical_key, WikiPage.semantic_type, WikiPageVersion.type_evidence,
-             ).outerjoin(WikiPageVersion, (
-                 (WikiPageVersion.kb_id == WikiPage.kb_id)
-                 & (WikiPageVersion.wiki_page_id == WikiPage.id)
-                 & (WikiPageVersion.page_version == WikiPage.version)
-             )).where(WikiPage.kb_id == kb_id, WikiPage.page_type != "summary")
-             .order_by(WikiPage.id))]
+    rows = session.execute(select(
+        WikiPage.id, WikiPage.title, WikiPage.page_type, WikiPage.topic_scope,
+        WikiPage.aliases, WikiPage.folder_id, WikiPage.summary, WikiPage.status,
+        WikiPage.canonical_key, WikiPage.semantic_type, WikiPageVersion.type_evidence,
+    ).outerjoin(WikiPageVersion, (
+        (WikiPageVersion.kb_id == WikiPage.kb_id)
+        & (WikiPageVersion.wiki_page_id == WikiPage.id)
+        & (WikiPageVersion.page_version == WikiPage.version)
+    )).where(WikiPage.kb_id == kb_id, WikiPage.page_type != "summary")
+    .order_by(WikiPage.id)).all()
     folders = {folder.id: folder for folder in session.scalars(
         select(WikiFolder).where(WikiFolder.kb_id == kb_id).order_by(WikiFolder.id)
     )}
@@ -422,18 +391,13 @@ def planning_context(session, kb_id):
         path = [parent.name, folder.name] if parent else [folder.name]
         paths.append(path)
         by_id[str(folder.id)] = path
-    for page in pages:
-        page["folder_path"] = by_id.get(page["folder_id"], [])
-    # 正文发布和状态推进不应使分类失效；只校验身份、目录归属及目录结构。
-    revision = fingerprint({
-        "pages": [{key: page[key] for key in (
-            "page_id", "name", "kind", "scope", "aliases", "folder_id", "canonical_key",
-            "semantic_type",
-        )} for page in pages],
-        "folders": [
-            [str(folder.id), str(folder.parent_id), folder.name] for folder in folders.values()
-        ],
-    })
+    pages = [page_identity(row) for row in rows]
+    revision = directory_revision(pages, folders.values())
+    for page, row in zip(pages, rows, strict=True):
+        page.update(
+            description=row.summary, status=row.status, type_evidence=row.type_evidence or [],
+            folder_path=by_id.get(page["folder_id"], []),
+        )
     return {"pages": pages, "folders": sorted(paths), "revision": revision}
 
 
@@ -495,10 +459,11 @@ def commit_map(
     dirty_pages(session, {t.page_id for t in tasks} - preserved)
     state.mapped_version = state.requested_version
     state.stage = "reducing"
-    append_log(document, "Wiki Map committed; page generation pending.")
+    record_page_plan(document, state, sum(t.operation == "upsert" for t in tasks))
+    append_log(document, "Wiki 内容提取完成")
     session.flush()
     settle_progress(session, document, state)
-    return pending_page_ids(session, state)
+    return _pending_ids(tasks)
 
 
 def _verified_previous_chunks(source, catalog):
@@ -545,7 +510,7 @@ def _settle_uncited_pages(session, document, state, tasks, page_ids, catalog):
             if verified is None:
                 by_page[page_id].operation = "retract"
                 append_log(document,
-                           f"Wiki 引用降级：主题 {page_id} 的旧证据已变化，按原流程撤回。")
+                           "部分 Wiki 引用的原文已变化，将移除失效引用")
                 continue
             old_version, old_hash = source.document_wiki_version, source.content_hash
             already_published = any(
@@ -587,17 +552,17 @@ def _settle_uncited_pages(session, document, state, tasks, page_ids, catalog):
             page.status = "ready" if page.version > 0 else "unavailable"
             page.error_code = "WIKI_TOPIC_WITHOUT_EVIDENCE"
         page.row_version += 1
-    append_log(document,
-               f"Wiki 引用降级：跳过 {skipped_count} 个已计划主题，保留已验证的历史正文。")
+    if skipped_count:
+        append_log(document, f"跳过 {skipped_count} 个 Wiki 主题，保留已核实的原有内容")
     return retained
 
 
+def _pending_ids(tasks):
+    return [str(t.page_id) for t in tasks if t.status not in TERMINAL_TASK_STATUSES]
+
+
 def pending_page_ids(session, state):
-    return [
-        str(t.page_id)
-        for t in current_tasks(session, state)
-        if t.status not in TERMINAL_TASK_STATUSES
-    ]
+    return _pending_ids(current_tasks(session, state))
 
 
 def confirm_reused_map(session, delivery, input_hash, config_hash, *, document_title):
@@ -619,10 +584,12 @@ def confirm_reused_map(session, delivery, input_hash, config_hash, *, document_t
     state.mapped_version = state.requested_version
     state.stage = "reducing"
     state.map_progress = {"reused": True, "identity_version": TOPIC_MAP_VERSION}
-    append_log(document, "Wiki Map reused after source and configuration verification.")
+    append_log(document, "原文和配置未变化，沿用上次提取的 Wiki 内容")
+    tasks = current_tasks(session, state)
+    record_page_plan(document, state, sum(t.operation == "upsert" for t in tasks))
     session.flush()
     settle_progress(session, document, state)
-    return pending_page_ids(session, state)
+    return _pending_ids(tasks)
 
 
 def _publication_type(session, page, sources, participants):
@@ -704,7 +671,8 @@ def load_reduce(session, kb_id, page_id, *, redelivered=False, failure_limit=Non
         if not state or task.requested_version != state.requested_version:
             task.status = "superseded"
             continue
-        if state.status == "cancelled" or document.run == 2:
+        if (state.status == "cancelled" or document.run == 2
+                or document.chunks_delete_requested_at is not None):
             task.status = "cancelled"
             continue
         if state.status == "failed":
@@ -752,6 +720,7 @@ def load_reduce(session, kb_id, page_id, *, redelivered=False, failure_limit=Non
         document, state = documents[source.document_id], states[source.document_id]
         if (
             document.status != 1
+            or document.chunks_delete_requested_at is not None
             or state is None
             or not state.source_ready
             or state.mapped_version != state.requested_version
@@ -883,6 +852,7 @@ def commit_reduce(session, snapshot, result):
         doc, state = documents[source["document_id"]], states[source["document_id"]]
         if (
             doc.status != 1
+            or doc.chunks_delete_requested_at is not None
             or not state
             or not state.source_ready
             or state.requested_version != source["version"]
@@ -896,6 +866,7 @@ def commit_reduce(session, snapshot, result):
             or state.requested_version != participant["requested_version"]
             or state.status == "cancelled"
             or doc.run == 2
+            or doc.chunks_delete_requested_at is not None
         ):
             raise WikiDeferred("WIKI_PARTICIPANT_CHANGED")
         task = session.get(WikiDocumentPageTask, as_uuid(participant["subtask_id"]))

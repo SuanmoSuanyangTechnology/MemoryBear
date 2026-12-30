@@ -28,6 +28,10 @@ def configuration_error(error: ConfigurationError) -> KnowledgeError:
 
 def create_configuration(values: dict[str, Any]) -> KnowledgeConfiguration:
     current = cast(KnowledgeConfiguration, new_configuration(Scope.KNOWLEDGE))
+    if values["type"] == "qa":
+        return current.model_copy(
+            update={"knowledge_type": "QA", "source": "space", "index_strategy": "qa"}
+        )
     if values["type"] == "Folder":
         return current.model_copy(
             update={

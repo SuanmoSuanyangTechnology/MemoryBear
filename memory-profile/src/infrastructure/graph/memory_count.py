@@ -9,12 +9,8 @@ from __future__ import annotations
 from collections.abc import Awaitable, Callable
 from typing import Any
 
+from src.infrastructure.cypher.graph import COUNT_END_USER_NODES
 from src.storage.provider.neo4j.client import Neo4jClient, configure_neo4j_manager
-
-COUNT_END_USER_NODES = """
-MATCH (n) WHERE n.end_user_id = $end_user_id AND n.delete_at is NULL
-RETURN count(n) AS total
-"""
 
 
 async def count_graph_nodes(client: Neo4jClient, end_user_id: object) -> int:

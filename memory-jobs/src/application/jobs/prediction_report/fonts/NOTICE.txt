@@ -1,0 +1,3 @@
+MiSans-Regular.ttf / MiSans-Semibold.ttf
+Source: redbear-mem-open/web/src/assets/font/MiSans/*.woff2 (converted to TTF).
+MiSans is (c) Xiaomi and is used here under the same license as the web app.

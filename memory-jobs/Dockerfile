@@ -15,6 +15,10 @@ FROM python:3.12-slim AS runtime
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
     PATH=/app/.venv/bin:$PATH
+# python-magic needs the system libmagic shared library at runtime.
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends libmagic1 \
+    && rm -rf /var/lib/apt/lists/*
 RUN groupadd --gid 10001 jobs && useradd --uid 10001 --gid 10001 --no-create-home jobs
 WORKDIR /app
 COPY --from=builder --chown=10001:10001 /app/.venv ./.venv

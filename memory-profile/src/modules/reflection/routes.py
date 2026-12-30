@@ -10,12 +10,23 @@ from src.common.responses import ApiResponse
 from src.middleware.auth import MemoryPrincipal
 from src.middleware.identity import require_memory_context
 from src.modules.reflection.handler import ReflectionHandler
+from src.permission_runtime import require_tenant_action
 from src.schemas.reflection_trial import ReflectionTrialData, ReflectionTrialFailure
 
 router = APIRouter(prefix="/memory/reflection", tags=["Memory Reflection"])
 
 
-@router.get("/run", response_model=ApiResponse[ReflectionTrialData | ReflectionTrialFailure])
+@router.get(
+    "/run",
+    response_model=ApiResponse[ReflectionTrialData | ReflectionTrialFailure],
+    dependencies=[
+        Depends(
+            require_tenant_action(
+                "business.memory", "debug", resource_guard="current_workspace"
+            )
+        )
+    ],
+)
 async def reflection_run(
     request: Request,
     context: Annotated[MemoryPrincipal, Depends(require_memory_context)],

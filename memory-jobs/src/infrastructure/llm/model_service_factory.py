@@ -20,9 +20,11 @@ class ModelServiceChatModelFactory(ChatModelFactory):
         tenant_id: TenantId,
         *,
         timeout_seconds: float | None = None,
+        default_params: dict[str, object] | None = None,
     ) -> ChatModel:
         return self._manager.chat_model(
             config_id.value,
             tenant_id.value,
             timeout_seconds=timeout_seconds,
+            default_params=default_params,
         )

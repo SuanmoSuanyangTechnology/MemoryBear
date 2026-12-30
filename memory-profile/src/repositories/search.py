@@ -13,6 +13,8 @@ from src.infrastructure.elasticsearch import ElasticsearchManager
 #: ES 别名由写侧 ``get_index_name()`` 生成（``{name}_current``）。本服务不 import
 #: api，故在此保持同名常量；契约测试见 §11.5，调整时两侧需同步。
 _INDEX_STATEMENT = "statement_current"
+_INDEX_CHUNK = "chunk_current"
+_INDEX_EXTRACTED_ENTITY = "extracted_entity_current"
 _INDEX_SCENE_COMMUNITY = "scene_community_current"
 
 # Date doc values are already normalized by ES. Source text is needed because
@@ -178,6 +180,26 @@ class MemorySearchRepository:
 
     def __init__(self, elasticsearch: ElasticsearchManager) -> None:
         self.elasticsearch = elasticsearch
+
+    async def active_counts(self, ids: list[str]) -> dict[str, int]:
+        if not ids:
+            return {}
+        client = await self.elasticsearch.client()
+        response = await client.search(
+            index=[_INDEX_STATEMENT, _INDEX_CHUNK, _INDEX_EXTRACTED_ENTITY],
+            size=0,
+            query={
+                "bool": {
+                    "filter": [{"terms": {"end_user_id": ids}}],
+                    "must_not": [{"exists": {"field": "delete_at"}}],
+                }
+            },
+            aggregations={"by_end_user": {"terms": {"field": "end_user_id", "size": len(ids)}}},
+            allow_partial_search_results=False,
+            ignore_unavailable=False,
+        )
+        buckets = _parse_buckets(response, "active memory counts")
+        return {uid: counts[0] for uid, counts in buckets.items()}
 
     async def scene_community_counts(
         self, end_user_ids: Sequence[str],

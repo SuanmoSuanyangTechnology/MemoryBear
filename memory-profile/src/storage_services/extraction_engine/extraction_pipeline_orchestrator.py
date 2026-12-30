@@ -437,36 +437,8 @@ class NewExtractionOrchestrator:
         # ── Phase 4: Data assignment ──
         logger.debug("Phase 4/4: Data assignment")
 
-        # ── Inline emotion extraction (previously deferred to pipeline layer) ──
+        # Statement emotions are inherited by the write pipeline from fast-write Dialogue.
         emotion_results: Dict[str, EmotionStepOutput] = {}
-        # [DEPRECATED v0.5.2] Statement LLM 情绪提取已废弃，改为继承快写 BERT 情绪（见 emotion_inheritance），暂时保留代码不删除
-        # if self.config.emotion_enabled:
-        #     emotion_stmts = self._collect_emotion_statements(all_stmt_results)
-        #     if emotion_stmts:
-        #         from .steps.emotion_step import EmotionExtractionStep
-        #
-        #         emotion_step = EmotionExtractionStep(self.context)
-        #         if not emotion_step.should_skip():
-        #             async def _extract_emotion(stmt_dict: Dict[str, str]) -> None:
-        #                 inp = EmotionStepInput(
-        #                     statement_id=stmt_dict["statement_id"],
-        #                     statement_text=stmt_dict["statement_text"],
-        #                     speaker=stmt_dict.get("speaker", "user"),
-        #                 )
-        #                 try:
-        #                     result = await emotion_step.run(inp)
-        #                     emotion_results[stmt_dict["statement_id"]] = result
-        #                 except Exception as e:
-        #                     logger.warning(
-        #                         "[Emotion] 提取失败 stmt=%s: %s",
-        #                         stmt_dict["statement_id"], e,
-        #                     )
-        #
-        #             await asyncio.gather(*[_extract_emotion(s) for s in emotion_stmts])
-        #             logger.info(
-        #                 "[Emotion] 批量情绪提取完成: 成功=%d, 总数=%d",
-        #                 len(emotion_results), len(emotion_stmts),
-        #             )
 
         self._assign_results(
             dialog_data_list,
@@ -476,7 +448,7 @@ class NewExtractionOrchestrator:
             embedding_output=merged_emb,
         )
 
-        # Keep legacy attribute for backward compat (now empty — extraction done above)
+        # Keep the empty legacy attribute for callers of emotion_statements.
         self._emotion_statements: List[Dict[str, str]] = []
 
         # Store raw step outputs for snapshot/debugging
@@ -866,36 +838,6 @@ class NewExtractionOrchestrator:
             merged.entity_embeddings = entity.entity_embeddings
         return merged
 
-    # ──────────────────────────────────────────────
-    # 6.5 异步情绪提取调度
-    #     收集 user statement，fire-and-forget 发送 Celery task
-    # ──────────────────────────────────────────────
-
-    def _collect_emotion_statements(
-        self,
-        all_stmt_results: Dict[str, Dict[str, List[StatementStepOutput]]],
-    ) -> List[Dict[str, str]]:
-        """[DEPRECATED v0.5.2] Statement LLM 情绪提取已废弃，改为继承快写 BERT 情绪（见 emotion_inheritance），暂时保留代码不删除
-
-        Collect user statements for async emotion extraction.
-
-        Only includes statements where has_emotional_state=True,
-        indicating the statement reflects user's emotional state.
-
-        Returns a list of dicts ready to be sent as Celery task payload.
-        """
-        statements_payload: List[Dict[str, str]] = []
-        for _dialog_id, chunk_stmts in all_stmt_results.items():
-            for _chunk_id, stmts in chunk_stmts.items():
-                for s in stmts:
-                    if s.speaker == "user" and s.has_emotional_state:
-                        statements_payload.append({
-                            "statement_id": s.statement_id,
-                            "statement_text": s.statement_text,
-                            "speaker": s.speaker,
-                        })
-        return statements_payload
-
     @property
     def emotion_statements(self) -> List[Dict[str, str]]:
         """[DEPRECATED v0.5.2] Statement LLM 情绪提取已废弃，改为继承快写 BERT 情绪（见 emotion_inheritance），暂时保留代码不删除
@@ -1060,7 +1002,6 @@ class NewExtractionOrchestrator:
                         # relevence_info=RelevenceInfo.RELEVANT if stmt_out.relevance == "RELEVANT" else RelevenceInfo.IRRELEVANT,
                         temporal_validity=TemporalValidityRange(valid_at=valid_at, invalid_at=invalid_at),
                         has_unsolved_reference=stmt_out.has_unsolved_reference,
-                        has_emotional_state=stmt_out.has_emotional_state,
                         is_permanent=stmt_out.is_permanent,
                         triplet_extraction_info=triplet_info,
                         statement_embedding=stmt_embedding,

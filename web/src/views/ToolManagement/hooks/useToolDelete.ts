@@ -13,7 +13,7 @@ export function useToolDelete(onSuccess?: () => void) {
   const { modal, message } = App.useApp();
 
   return useCallback(
-    (item: { id: string; name: string; origin: string; external?: { resource_id: string; } | null }) => {
+    (item: { id?: string; name: string; origin?: string; external?: { resource_id: string; } | null }) => {
       if (!item.id) return;
 
       modal.confirm({
@@ -22,6 +22,7 @@ export function useToolDelete(onSuccess?: () => void) {
         cancelText: t('common.cancel'),
         okType: 'danger',
         onOk: () => {
+          if (!item.id) return;
           const request = item.origin === 'external'
           ? deleteInstallations('tool', item.id)
           : deleteTool(item.id as string)

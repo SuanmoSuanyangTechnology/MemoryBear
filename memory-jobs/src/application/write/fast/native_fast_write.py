@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import dataclasses
 import logging
 import time
@@ -11,8 +12,11 @@ from datetime import UTC, datetime
 from typing import Any
 
 from src.application.ports.shared.embedding_model_factory import EmbeddingModelFactory
+from src.application.ports.shared.publishing import Priority, UnitPublisher
+from src.application.ports.write.extraction_alert import ExtractionAlertReporter
 from src.application.write.fast.errors import FastWriteRejected
 from src.application.write.fast.fast_write import (
+    EMOTION_TIMEOUT_GRACE_SECONDS,
     WRITE_STATUS,
     FastWriteMemoryUseCase,
     FastWriteRequest,
@@ -20,13 +24,12 @@ from src.application.write.fast.fast_write import (
 )
 from src.application.write.fast.scene_boundary import (
     CONTINUE,
-    LLM_FALLBACK_FAILED_CONTINUE,
     SceneContext,
     SceneThresholds,
     build_context,
     resolve_decision,
 )
-from src.application.write.fast.scene_llm_fallback import log_gave_up, predict_with_llm
+from src.application.write.fast.scene_llm_fallback import predict_with_llm
 from src.common.dialogue_time import to_naive_utc
 from src.domain.shared.ids import ModelConfigId, TenantId
 
@@ -56,7 +59,7 @@ class NativeFastWriteExecutor:
         activity: Any | None = None,
         scene_store: Any | None = None,
         scene_predict: Any | None = None,
-        scene_dispatcher: Any | None = None,
+        scene_summary_publisher: UnitPublisher | None = None,
         config_reader: Any | None = None,
         emotion_total_timeout_seconds: float = 3.0,
         chat_models: Any | None = None,
@@ -64,6 +67,7 @@ class NativeFastWriteExecutor:
         scene_llm_timeout_seconds: float = 3.0,
         scene_llm_max_retries: int = 10,
         scene_total_timeout_seconds: float = 5.0,
+        extraction_alerts: ExtractionAlertReporter | None = None,
     ) -> None:
         self._dialogue_writer = dialogue_writer
         self._emotion = emotion
@@ -71,7 +75,9 @@ class NativeFastWriteExecutor:
         self._activity = activity
         self._scene_store = scene_store
         self._scene_predict = scene_predict
-        self._scene_dispatcher = scene_dispatcher
+        # The same publisher port every other scene-summary producer uses, so
+        # the wire name, routing and priority stay in one adapter.
+        self._scene_summary_publisher = scene_summary_publisher
         # A queued fast write must see the config as it is now, not a producer
         # snapshot: emotion/scene switches are read here by config_id.
         self._config_reader = config_reader
@@ -88,6 +94,8 @@ class NativeFastWriteExecutor:
         # API parity: the scene branch's whole wall clock
         # (``FAST_WRITE_SCENE_TOTAL_TIMEOUT_SECONDS``), not just its own default.
         self._scene_timeout_seconds = scene_total_timeout_seconds
+        # Best-effort extraction-failure alert reporter (enterprise build only).
+        self._extraction_alerts = extraction_alerts
 
     def execute(
         self, payload: Mapping[str, Any], *, embedding_factory: EmbeddingModelFactory
@@ -126,7 +134,27 @@ class NativeFastWriteExecutor:
         # API parity: the config loader validates the model (exists for this
         # tenant, still active) before the pipeline runs. A bad model fails the
         # unit instead of being degraded into a Dialogue without a vector.
-        self._validate_embedding_model(memory_config_id, str(embedding_config))
+        embedding_model_name = self._validate_embedding_model(
+            memory_config_id, str(embedding_config)
+        )
+        # Only reuse a producer-supplied display name when it belongs to the
+        # embedding model validated for this execution; a queued snapshot can be
+        # stale after a model swap.
+        queued_model_id = str(
+            target.get("embedding_model_config_id")
+            or payload.get("embedding_model_config_id")
+            or ""
+        )
+        if (
+            not embedding_model_name
+            and queued_model_id
+            and queued_model_id == str(embedding_config)
+        ):
+            embedding_model_name = str(
+                target.get("embedding_model_name")
+                or payload.get("embedding_model_name")
+                or ""
+            )
         try:
             embedding_config_id = ModelConfigId(uuid.UUID(str(embedding_config)))
             tenant = TenantId(uuid.UUID(str(tenant_id)))
@@ -190,11 +218,20 @@ class NativeFastWriteExecutor:
             if str(target.get("role") or "") == "user"
             else None
         )
+        # API parity: GPUStack and the LLM fallback share this budget, so the
+        # fallback is built per unit and only invoked after GPUStack failed.
+        emotion_fallback = self._emotion_fallback(memory_config_id, tenant_id)
         use_case = FastWriteMemoryUseCase(
             embed=embed_one,
             write=self._dialogue_writer.merge,
             classify_emotion=(
-                self._emotion.classify if self._emotion is not None else None
+                (
+                    lambda text, message_id: self._emotion.classify(
+                        text, message_id, fallback=emotion_fallback
+                    )
+                )
+                if self._emotion is not None
+                else None
             ),
             backfill_emotions=(
                 (
@@ -220,7 +257,11 @@ class NativeFastWriteExecutor:
                 else None
             ),
             embed_timeout_seconds=self.EMBED_TIMEOUT_SECONDS,
-            emotion_timeout_seconds=self._emotion_total_timeout_seconds,
+            # The classifier enforces the shared budget itself; this only guards
+            # against a branch thread that outlived it.
+            emotion_timeout_seconds=(
+                self._emotion_total_timeout_seconds + EMOTION_TIMEOUT_GRACE_SECONDS
+            ),
             scene_timeout_seconds=self._scene_timeout_seconds,
         )
         decide_scene = None
@@ -252,10 +293,40 @@ class NativeFastWriteExecutor:
                     fallback=fallback_fn,
                 )
 
-        result = use_case.execute(
-            request,
-            scene_decision=decide_scene if prepared_scene is not None else None,
-        )
+        try:
+            result = use_case.execute(
+                request,
+                scene_decision=decide_scene if prepared_scene is not None else None,
+            )
+        except Exception as exc:
+            state = getattr(exc, "dialogue_write_state", None)
+            if (
+                isinstance(state, Mapping)
+                and state.get("content_written") is True
+                and getattr(exc, "embedding_missing", False)
+            ):
+                # Neo4j committed an un-embedded Dialogue and only the
+                # projection failed: still emit the alert before failing the unit.
+                self._report_embedding_failure(
+                    request=request,
+                    tenant_id=tenant_id,
+                    model_name=embedding_model_name,
+                )
+            raise
+        # The Dialogue is now durable: report an Embedding degradation before the
+        # scene step, so a later scene failure cannot swallow the alert. A late
+        # fast write blocked by an existing normal node does not alert: it did
+        # not write the content or vector.
+        if (
+            result.status == WRITE_STATUS
+            and not result.embedded
+            and result.content_written
+        ):
+            self._report_embedding_failure(
+                request=request,
+                tenant_id=tenant_id,
+                model_name=embedding_model_name,
+            )
         # API parity: a dropped message still records a scene boundary. The API's
         # fast pipeline returns ``direct_decision or CONTINUE`` for drops and the
         # task persists it; skipping it here would change the scene turn counts
@@ -347,18 +418,109 @@ class NativeFastWriteExecutor:
             return ""
         return str(value).strip() if value else ""
 
-    def _validate_embedding_model(self, config_id: str, model_id: str) -> None:
+    def _report_embedding_failure(
+        self,
+        *,
+        request: FastWriteRequest,
+        tenant_id: str,
+        model_name: str = "",
+    ) -> None:
+        """Best-effort extraction alert for a persisted Dialogue without a vector.
+
+        Configuration errors fail the unit before the pipeline, so reaching here
+        means the Embedding call itself failed (timeout, exception or empty
+        result). The alert must never change the fast-write result.
+        """
+
+        reporter = self._extraction_alerts
+        if reporter is None:
+            return
+        if not request.memory_message_id:
+            logger.warning(
+                "fast write embedding alert skipped: missing memory_message_id "
+                "end_user=%s seq=%s",
+                request.end_user_id,
+                request.message_seq,
+            )
+            return
+        try:
+            reported = reporter.report(
+                tenant_id=tenant_id,
+                workspace_id=request.workspace_id,
+                end_user_id=request.end_user_id,
+                operation_id=request.memory_message_id,
+                error_code="MODEL_CALL_FAILED",
+                stage="model_call",
+                impact="memory_vector_incomplete",
+                model_type="embedding",
+                model_name=model_name,
+            )
+            logger.info(
+                "fast write embedding failure alert finished end_user=%s seq=%s "
+                "operation_id=%s reported=%s",
+                request.end_user_id,
+                request.message_seq,
+                request.memory_message_id,
+                reported,
+            )
+        except Exception as exc:  # noqa: BLE001 - alerting must not fail the write
+            logger.warning(
+                "fast write embedding failure alert failed end_user=%s seq=%s error=%s",
+                request.end_user_id,
+                request.message_seq,
+                type(exc).__name__,
+            )
+
+    def _validate_embedding_model(self, config_id: str, model_id: str) -> str:
         """API parity: reject a missing, cross-tenant or inactive model.
 
-        The open-build reader implements the check; a reader without it (tests,
-        optional extension wiring) skips validation rather than failing the
-        unit for a missing method.
+        Returns the validated model's display name for the Embedding alert so no
+        extra lookup is needed on the failure path. The open-build reader
+        implements the check; a reader without it (tests, optional extension
+        wiring) skips validation rather than failing the unit for a missing
+        method.
         """
 
         validate = getattr(self._config_reader, "validate_embedding_model", None)
         if validate is None:
-            return
-        validate(config_id, model_id)
+            return ""
+        name = validate(config_id, model_id)
+        return name if isinstance(name, str) else ""
+
+    def _emotion_fallback(self, config_id: str, tenant_id: str):
+        """This unit's LLM fallback for the emotion branch, or ``None``.
+
+        API parity: ``FastWritePipeline._classify_with_llm`` resolves the memory
+        config's chat model and asks it for an ``EmotionDecision``. Everything is
+        resolved inside the worker thread and only when GPUStack already failed,
+        so a cache hit or a healthy GPUStack never reads the config or builds a
+        client.
+        """
+
+        if self._chat_models is None:
+            return None
+
+        async def fallback(messages, schema):
+            def call():
+                llm_config_id = self._config_llm(config_id)
+                if not llm_config_id or not tenant_id:
+                    raise ValueError("emotion fallback has no chat model")
+                model_id = ModelConfigId(uuid.UUID(str(llm_config_id)))
+                tenant = TenantId(uuid.UUID(str(tenant_id)))
+                # The shared wall clock is the cap; ``classify_emotion`` stops
+                # waiting at its own deadline regardless of what this call does.
+                model = self._chat_models.chat_model(
+                    model_id,
+                    tenant,
+                    timeout_seconds=self._emotion_total_timeout_seconds,
+                )
+                return model.call_structured(messages, schema)
+
+            # The chat client is blocking; keep it off the event loop that is
+            # enforcing the shared deadline.
+            return await asyncio.to_thread(call)
+
+        return fallback
 
     def _scene_fallback(
         self,
@@ -495,7 +657,7 @@ class NativeFastWriteExecutor:
     def _dispatch_scene_summary(self, context, request, persisted, message_id):
         """Same trigger as the API: claim the SHIFTED start, then enqueue summary."""
         previous = context.previous_shifted_message_id
-        if persisted != "SHIFTED" or not previous or self._scene_dispatcher is None:
+        if persisted != "SHIFTED" or not previous or self._scene_summary_publisher is None:
             return None
         claimed = self._scene_store.claim_summary(
             end_user_id=request.end_user_id, scene_start_message_id=previous
@@ -503,11 +665,17 @@ class NativeFastWriteExecutor:
         if not claimed:
             return None
         try:
-            return self._scene_dispatcher.dispatch(
-                end_user_id=request.end_user_id,
-                config_id=request.config_id,
-                scene_start_message_id=previous,
-                close_before_message_id=message_id,
+            return self._scene_summary_publisher.publish_scene_summary(
+                payload={
+                    "end_user_id": request.end_user_id,
+                    "config_id": request.config_id,
+                    "scene_start_message_id": previous,
+                    "close_before_message_id": message_id,
+                    "close_reason": "SHIFTED",
+                },
+                # Full scene auto-close is background work; the original API
+                # dispatcher sent priority 0, which this level maps onto.
+                priority=Priority.BACKGROUND,
             )
         except Exception:
             logger.exception(

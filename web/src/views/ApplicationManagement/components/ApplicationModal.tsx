@@ -4,13 +4,14 @@
  * Supports three application types: agent, multi_agent, and workflow
  */
 
-import { forwardRef, useImperativeHandle, useState } from 'react';
+import { useContext, forwardRef, useImperativeHandle, useState } from 'react';
 import { Form, Input, Select } from 'antd';
 import { useTranslation } from 'react-i18next';
 
 import RadioGroupCard from '@/components/RadioGroupCard'
 import type { ApplicationModalData, ApplicationModalRef, Application } from '../types'
 import RbModal from '@/components/RbModal'
+import { ConfigVersionContext } from '@/views/ApplicationConfig/hooks/useConfigVersion'
 import { addApplication, updateApplication } from '@/api/application'
 import { stringRegExp } from '@/utils/validator';
 import { getMemoryConfigList } from '@/api/memory'
@@ -21,6 +22,7 @@ import { types } from '../constants'
 import { ONTOLOGY_LIST } from '@redbear/memory-brick';
 import PrivateWrap from '@/components/PrivateWrap';
 import { typeIcons } from '../constants';
+import { useUser } from '@/store/user';
 
 const FormItem = Form.Item;
 
@@ -39,12 +41,15 @@ const ApplicationModal = forwardRef<ApplicationModalRef, ApplicationModalProps>(
   refresh
 }, ref) => {
   const { t } = useTranslation();
+  const { storageType } = useUser();
+  const isNeo4j = storageType === 'neo4j';
   const [visible, setVisible] = useState(false);
   const [form] = Form.useForm<ApplicationModalData>();
   const [loading, setLoading] = useState(false)
   const [editVo, setEditVo] = useState<Application | null>(null)
+  const showOntology = isNeo4j && Boolean(ONTOLOGY_LIST)
 
-  const values = Form.useWatch([], form);
+  const version = useContext(ConfigVersionContext)
 
   /** Close modal and reset form */
   const handleClose = () => {
@@ -56,7 +61,11 @@ const ApplicationModal = forwardRef<ApplicationModalRef, ApplicationModalProps>(
 
   /** Open modal with optional application data for editing */
   const handleOpen = (application?: Application) => {
-    getActiveMemoryConfig()
+    if (isNeo4j) {
+      getActiveMemoryConfig()
+    } else {
+      setActiveMemoryConfig(null)
+    }
     if (application) {
       setEditVo(application || null)
       form.setFieldsValue({
@@ -71,27 +80,27 @@ const ApplicationModal = forwardRef<ApplicationModalRef, ApplicationModalProps>(
     setVisible(true);
   };
   /** Save application (create or update) */
-  const handleSave = () => {
-    form
-      .validateFields()
-      .then(() => {
-        setLoading(true)
-
-        const response = editVo?.id ? updateApplication(editVo.id, {
-          ...editVo,
-          ...values,
-        }) : addApplication(values)
-        response.then(() => {
-          refresh()
-          handleClose()
-        })
-        .finally(() => {
-          setLoading(false)
-        });
-      })
-      .catch((err) => {
-        console.log('err', err)
-      });
+  const handleSave = async () => {
+    if (loading) return
+    setLoading(true)
+    try {
+      const values = await form.validateFields()
+      if (editVo) {
+        if (!version) throw new Error('Missing application configuration provider')
+        version.check(editVo)
+        await version.save(config_version => updateApplication(editVo.id, {
+          ...editVo, ...values, config_version,
+        }))
+      } else {
+        await addApplication(values)
+        refresh()
+      }
+      handleClose()
+    } catch {
+      // Keep input visible on validation, network and version errors.
+    } finally {
+      setLoading(false)
+    }
   }
   const [activeMemoryConfig, setActiveMemoryConfig] = useState<Memory | null>(null)
   const getActiveMemoryConfig = () => {
@@ -121,6 +130,7 @@ const ApplicationModal = forwardRef<ApplicationModalRef, ApplicationModalProps>(
     >
       <Form
         form={form}
+        disabled={loading}
         layout="vertical"
         initialValues={{
           ontology_id: null
@@ -168,7 +178,7 @@ const ApplicationModal = forwardRef<ApplicationModalRef, ApplicationModalProps>(
           />
         </FormItem>
 
-        {!editVo?.id && ONTOLOGY_LIST &&
+        {showOntology &&
           <PrivateWrap>
             {() => (
               <FormItem
@@ -183,7 +193,7 @@ const ApplicationModal = forwardRef<ApplicationModalRef, ApplicationModalProps>(
                   format={(options) => {
                     return options.map(item => ({
                       value: item.ontology_id,
-                      label: <div> {item.ontology_name} ({item.scene_name} · {t('application.ontologyEmotionCount', { count: item.emotion_count })}) </div>
+                      label: <div> {item.ontology_name} ({item.scene_name || '系统默认场景'} · {t('application.ontologyEmotionCount', { count: item.emotion_count })}) </div>
                     }))
                   }}
                 />
@@ -192,15 +202,17 @@ const ApplicationModal = forwardRef<ApplicationModalRef, ApplicationModalProps>(
           </PrivateWrap>
         }
 
-        <>
-          <div className="rb:font-medium">{t('application.memoryConfiguration')}</div>
-          <div className="rb:text-[12px] rb:text-gray-600">{t('application.memoryConfigurationDesc')}</div>
+        {isNeo4j &&
+          <>
+            <div className="rb:font-medium">{t('application.memoryConfiguration')}</div>
+            <div className="rb:text-[12px] rb:text-gray-600">{t('application.memoryConfigurationDesc')}</div>
 
-          <ActiveMemoryConfig
-            activeMemoryConfig={activeMemoryConfig}
-            variant="filled"
-          />
-        </>
+            <ActiveMemoryConfig
+              activeMemoryConfig={activeMemoryConfig}
+              variant="filled"
+            />
+          </>
+        }
       </Form>
     </RbModal>
   );

@@ -8,6 +8,14 @@ import { type ButtonProps } from 'antd'
 
 import { type SSEMessage } from '@/utils/stream'
 import type { ChatItem, MemoryTraceEvent, MemoryTraceEventData } from '@/components/Chat/types'
+import {
+  appendTimelineMessage,
+  appendTimelineReasoning,
+  finalizeTimelineEnd,
+  finalizeTimelineError,
+  isTimelineStart,
+  upsertTimelineTool,
+} from '@/components/Chat/utils/timelineStream'
 import { syncConversation } from './streamHandlers'
 
 /** After intervention submit succeeds (while streaming), locally mark the matching intervention as resolved */
@@ -107,9 +115,12 @@ export const createResumeStreamHandler = (deps: ResumeHandlerDeps) => {
   } = deps
 
   let currentConversationId: string | null = null
+  let hasTimeline = false
 
   return (data: SSEMessage[]) => {
     data.forEach((item) => {
+      const payload = item.data as any
+      if (!hasTimeline && isTimelineStart(item)) hasTimeline = true
       const {
         message_id,
         execution_id,
@@ -202,6 +213,10 @@ export const createResumeStreamHandler = (deps: ResumeHandlerDeps) => {
           if (errorMsg) {
             updateAssistantMessage('', undefined, undefined, undefined, undefined, errorMsg)
           }
+          if (hasTimeline) {
+            setChatList(prev => finalizeTimelineError(prev, payload))
+            streamLoadingRef.current = false
+          }
           syncConversation(
             curId || currentConversationId || conversationId,
             conversationId,
@@ -213,6 +228,9 @@ export const createResumeStreamHandler = (deps: ResumeHandlerDeps) => {
         }
         case 'reasoning':
           updateAssistantReasoningMessage(content)
+          if (hasTimeline && typeof payload?.seq === 'number') {
+            setChatList(prev => appendTimelineReasoning(prev, content || '', payload.seq))
+          }
           if (curId) currentConversationId = curId;
           break
         case 'tool_start':
@@ -220,6 +238,10 @@ export const createResumeStreamHandler = (deps: ResumeHandlerDeps) => {
         case 'tool_end':
         case 'tool_error':
           updateAssistantMemoryRetrieval(item.event as MemoryTraceEvent, item.data as MemoryTraceEventData)
+          if (hasTimeline && typeof payload?.seq === 'number') {
+            const status = item.event === 'tool_start' ? 'pending' : item.event === 'tool_error' ? 'failed' : 'completed'
+            setChatList(prev => upsertTimelineTool(prev, payload, status))
+          }
           break
         case 'message':
           setChatList(prev => {
@@ -283,7 +305,11 @@ export const createResumeStreamHandler = (deps: ResumeHandlerDeps) => {
               ]
             }
           })
-          updateAssistantMessage(content, audio_url, audio_url ? 'pending' : undefined)
+          if (hasTimeline && typeof payload?.seq === 'number') {
+            setChatList(prev => appendTimelineMessage(prev, content || '', payload.seq))
+          } else {
+            updateAssistantMessage(content, audio_url, audio_url ? 'pending' : undefined)
+          }
           if (curId) currentConversationId = curId;
           break
         case 'intervention_required':
@@ -422,7 +448,13 @@ export const createResumeStreamHandler = (deps: ResumeHandlerDeps) => {
             }
           }
           if ((citations && citations.length > 0) || (suggested_questions && suggested_questions.length > 0) || errorMsg) {
-            updateAssistantMessage(content || '', audio_url, undefined, citations, suggested_questions, errorMsg)
+            if (!hasTimeline) {
+              updateAssistantMessage(content || '', audio_url, undefined, citations, suggested_questions, errorMsg)
+            }
+          }
+          if (hasTimeline) {
+            setChatList(prev => finalizeTimelineEnd(prev, payload))
+            streamLoadingRef.current = false
           }
           setLoading(false)
           syncConversation(

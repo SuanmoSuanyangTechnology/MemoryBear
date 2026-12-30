@@ -62,11 +62,5 @@ export interface EmotionOverviewResponse {
 
 export interface EmotionTimelineResponse {
   page: { page: number; pagesize: number; total: number; hasnext: boolean }
-  gaps: Array<{
-    from_date: string
-    to_date: string
-    days: number
-    message: string
-  }>
   items: EmotionDailyItem[]
 }

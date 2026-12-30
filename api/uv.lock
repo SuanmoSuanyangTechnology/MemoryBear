@@ -1,5 +1,5 @@
 version = 1
-revision = 3
+revision = 2
 requires-python = "==3.12.*"
 resolution-markers = [
     "sys_platform == 'darwin'",
@@ -1973,6 +1973,41 @@ wheels = [
 ]
 
 [[package]]
+name = "mem-storage-core"
+version = "0.1.0"
+source = { editable = "../packages/storage-core" }
+dependencies = [
+    { name = "aiofiles" },
+    { name = "boto3" },
+    { name = "oss2" },
+    { name = "pydantic" },
+]
+
+[package.metadata]
+requires-dist = [
+    { name = "aiofiles", specifier = ">=23,<26" },
+    { name = "boto3", specifier = ">=1.35,<2" },
+    { name = "oss2", specifier = ">=2.19,<3" },
+    { name = "pydantic", specifier = ">=2.12,<3" },
+]
+
+[[package]]
+name = "mem-url-safety"
+version = "0.1.0"
+source = { editable = "../packages/url-safety" }
+dependencies = [
+    { name = "httpx" },
+]
+
+[package.metadata]
+requires-dist = [{ name = "httpx", specifier = ">=0.28,<1" }]
+
+[[package]]
+name = "memory-contracts"
+version = "0.1.0"
+source = { editable = "../packages/memory-contracts" }
+
+[[package]]
 name = "modelscope"
 version = "1.36.1"
 source = { registry = "https://mirrors.cloud.tencent.com/pypi/simple" }
@@ -3161,6 +3196,9 @@ dependencies = [
     { name = "markupsafe" },
     { name = "matplotlib" },
     { name = "mcp" },
+    { name = "mem-storage-core" },
+    { name = "mem-url-safety" },
+    { name = "memory-contracts" },
     { name = "modelscope" },
     { name = "neo4j" },
     { name = "networkx" },
@@ -3170,6 +3208,7 @@ dependencies = [
     { name = "onnxruntime" },
     { name = "opencv-python" },
     { name = "openpyxl" },
+    { name = "orjson" },
     { name = "oss2" },
     { name = "owlready2" },
     { name = "packaging" },
@@ -3312,6 +3351,9 @@ requires-dist = [
     { name = "markupsafe", specifier = "==3.0.3" },
     { name = "matplotlib", specifier = ">=3.10.7" },
     { name = "mcp", specifier = ">=1.21.1" },
+    { name = "mem-storage-core", editable = "../packages/storage-core" },
+    { name = "mem-url-safety", editable = "../packages/url-safety" },
+    { name = "memory-contracts", editable = "../packages/memory-contracts" },
     { name = "modelscope", specifier = "==1.36.1" },
     { name = "neo4j", specifier = ">=6.0.3" },
     { name = "networkx", specifier = ">=3.4.2" },
@@ -3321,6 +3363,7 @@ requires-dist = [
     { name = "onnxruntime", specifier = "==1.20.1" },
     { name = "opencv-python", specifier = "==4.10.0.84" },
     { name = "openpyxl", specifier = "==3.1.5" },
+    { name = "orjson", specifier = "==3.11.7" },
     { name = "oss2", specifier = ">=2.19.1" },
     { name = "owlready2", specifier = ">=0.46" },
     { name = "packaging", specifier = "==25.0" },

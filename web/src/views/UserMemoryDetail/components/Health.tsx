@@ -7,41 +7,35 @@ import ReactEcharts from 'echarts-for-react'
 import Empty from '@/components/Empty'
 import RbCard from '@/components/RbCard/Card'
 import { getEmotionHealth } from '@/api/memory'
+
 /**
  * Health data structure
- * @property {number} health_score - Overall health score
+ * @property {number|null} health_score - Overall health score (null when no data)
  * @property {string} level - Health level
  * @property {Object} dimensions - Health dimensions (positivity, stability, resilience)
- * @property {Object} emotion_distribution - Distribution of emotions
+ * @property {Object} emotion_distribution - Distribution of emotions by primary encoding
  * @property {string} time_range - Time range for analysis
  */
 interface Health {
-  health_score: number;
+  health_score: number | null;
   level: string;
   dimensions: {
     positivity_rate: {
-      score: number;
+      score: number | null;
       positive_count: number;
       negative_count: number;
       neutral_count: number;
     };
     stability: {
-      score: number;
+      score: number | null;
       std_deviation: number;
     };
     resilience: {
-      score: number;
+      score: number | null;
       recovery_rate: number;
     };
   };
-  emotion_distribution: {
-    joy: number;
-    sadness: number;
-    anger: number;
-    fear: number;
-    surprise: number;
-    neutral: number;
-  };
+  emotion_distribution: Record<string, number>;
   time_range: string;
 }
 
@@ -69,6 +63,8 @@ const Health: FC = () => {
       })
   }
 
+  const formatScore = (score: number | null) => (score != null ? `${score}%` : '-')
+
   return (
     <RbCard
       title={t('statementDetail.health')}
@@ -77,7 +73,7 @@ const Health: FC = () => {
       bodyClassName="rb:px-[25px]! rb:pb-[30px]! rb:pt-0! rb:h-[calc(100%-46px)]! rb:overflow-hidden!"
       className="rb:h-full!"
     >
-      {health?.health_score && health?.health_score > 0
+      {health?.health_score != null && health.health_score > 0
         ? <Flex vertical align="center" justify="center" className="rb:h-full!">
           <ReactEcharts
             option={{
@@ -136,7 +132,7 @@ const Health: FC = () => {
           <Flex justify="space-between" className="rb:w-full rb:mt-7! rb:shrink-0!">
             {['positivity_rate', 'stability', 'resilience'].map(key => (
               <div key={key} className="rb:text-[12px] rb:leading-4.5 rb:text-gray-600">
-                <div className="rb:font-[MiSans-Bold] rb:font-bold rb:text-gray-800 rb:text-[14px] rb:leading-4.75 rb:mb-1">{health.dimensions[key as keyof typeof health.dimensions].score}%</div>
+                <div className="rb:font-[MiSans-Bold] rb:font-bold rb:text-gray-800 rb:text-[14px] rb:leading-4.75 rb:mb-1">{formatScore(health.dimensions[key as keyof typeof health.dimensions].score)}</div>
                 {t(`statementDetail.${key}`)}
               </div>
             ))}

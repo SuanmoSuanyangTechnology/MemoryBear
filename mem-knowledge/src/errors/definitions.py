@@ -127,6 +127,13 @@ _DEFINITIONS = {
     "KB_VALIDATION_ERROR": ErrorDefinition(400, False, 1001, "business", {}, "INVALID_ARGUMENT"),
     "KB_RESOURCE_NOT_FOUND": ErrorDefinition(400, False, 4000, "business", {}, "NOT_FOUND"),
     "KB_CONFLICT": ErrorDefinition(409, False, 5004, "business", {}, "FAILED_PRECONDITION"),
+    "KB_FILE_IN_USE": ErrorDefinition(409, False, 5004, "business", {}, "FAILED_PRECONDITION"),
+    "KB_DOCUMENT_FILE_IMMUTABLE": ErrorDefinition(
+        409, False, 5004, "business", {}, "FAILED_PRECONDITION"
+    ),
+    "KB_DOCUMENT_READ_ONLY_FIELD": ErrorDefinition(
+        422, False, 1001, "business", {"field_name": str}, "INVALID_ARGUMENT"
+    ),
     "KB_REFERENCE_NOT_FOUND": ErrorDefinition(400, False, 9455, "business", {}, "INTERNAL"),
     "KB_METADATA_TYPE_MISMATCH": ErrorDefinition(
         400, False, 9100, "business", {}, "INVALID_ARGUMENT"
@@ -206,6 +213,12 @@ _DEFINITIONS = {
         400, False, 9257, "business", {"min_tokens": int, "max_tokens": int}, "INVALID_ARGUMENT"
     ),
     "KB_CHUNK_NOT_FOUND": ErrorDefinition(400, False, 4000, "business", {}, "NOT_FOUND"),
+    "KB_CHUNK_FIELD_INVALID": ErrorDefinition(
+        422, False, 9258, "business", {"field_name": str}, "INVALID_ARGUMENT"
+    ),
+    "KB_CHUNK_INDEX_UNCONFIRMED": ErrorDefinition(
+        503, True, 9259, "business", {}, "UNAVAILABLE"
+    ),
     "KB_DOCUMENT_CHUNK_MODE_CHANGE_FORBIDDEN": ErrorDefinition(
         400, False, 9404, "business", {}, "FAILED_PRECONDITION"
     ),

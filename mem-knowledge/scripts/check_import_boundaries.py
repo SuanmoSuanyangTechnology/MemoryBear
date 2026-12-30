@@ -17,6 +17,7 @@ PUBLIC_PACKAGE_ROOTS = (
 FORBIDDEN_SERVICE_IMPORTS = {"api", "app", "premium"}
 AUTHORIZED_TASKS_BY_MODULE = {
     "tasks/wiki_faq_import.py": {"mem_knowledge.tasks.import_faqs"},
+    "tasks/qa_entries.py": {"mem_knowledge.tasks.qa_entries"},
     "tasks/wiki_faq.py": {"mem_knowledge.tasks.generate_wiki_faq"},
     "tasks/wiki.py": {
         "mem_knowledge.tasks.sync_wiki_document",
@@ -46,11 +47,18 @@ REQUIRED_RUNTIME_ROOT_MODULES = frozenset(
         "main.py",
         "api/router.py",
         "database_migrations.py",
+        "recover_wiki_map.py",  # 显式维护入口，按清单恢复旧批次。
         "infrastructure/database/migrations.py",
-        "infrastructure/database/migration_policy.py",  # Also loaded by the Alembic CLI outside src.
+        "infrastructure/database/migration_policy.py",  # Alembic 也在 src 之外使用。
         "parser_configuration/cli.py",  # Explicit offline/authorized migration entry point.
         "rag/chunk/router.py",
         "tasks/celery_worker.py",
+        "tasks/chunk_indexer.py",
+        "services/chunk_backfill.py",
+        "services/chunk_migration.py",
+        "services/chunk_residuals.py",
+        "services/knn_migration.py",
+        "recover_wiki_pages.py",  # 旧页面投递维护命令。
         *AUTHORIZED_TASKS_BY_MODULE,
     }
 )
@@ -59,12 +67,19 @@ RUNTIME_ROOT_MODULES = frozenset(
         "main.py",
         "api/router.py",
         "database_migrations.py",
+        "recover_wiki_map.py",  # 显式维护入口，按清单恢复旧批次。
         "infrastructure/database/migrations.py",
-        "infrastructure/database/migration_policy.py",  # Also loaded by the Alembic CLI outside src.
+        "infrastructure/database/migration_policy.py",  # Alembic 也在 src 之外使用。
         "parser_configuration/cli.py",  # Explicit offline/authorized migration entry point.
         "services/wiki/taxonomy.py",  # scripts/replan_wiki_taxonomy.py 的显式运维入口。
         "rag/chunk/router.py",
         "tasks/celery_worker.py",
+        "tasks/chunk_indexer.py",
+        "services/chunk_backfill.py",
+        "services/chunk_migration.py",
+        "services/chunk_residuals.py",
+        "services/knn_migration.py",
+        "recover_wiki_pages.py",  # 旧页面投递维护命令。
         *AUTHORIZED_TASKS_BY_MODULE,
     }
 )

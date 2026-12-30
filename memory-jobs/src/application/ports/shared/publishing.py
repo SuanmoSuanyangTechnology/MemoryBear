@@ -23,7 +23,25 @@ class Priority(StrEnum):
 
 
 class UnitPublisher(Protocol):
+    def publish_automatic_forgetting(self, *, end_user_id: str, inflight_token: str) -> None: ...
+
     def publish_gds_topology(self, *, end_user_id: str, inflight_token: str) -> None: ...
+
+    def publish_workspace_snapshot(self, workspace_id: str, inflight_token: str) -> None: ...
+
+    def publish_ai_personality(
+        self, *, end_user_id: str, workspace_id: str, expected_source_version: str, lock_token: str
+    ) -> None: ...
+
+    def publish_user_tags(
+        self, *, end_user_id: str, workspace_id: str, inflight_token: str, dispatch_index: int
+    ) -> None: ...
+
+    def publish_expired_end_user_delete(
+        self, *, end_user_id: str, inflight_token: str
+    ) -> None: ...
+
+    def publish_draft_data_clean(self, *, end_user_id: str) -> None: ...
 
     def publish_profile_cache(
         self,
@@ -35,6 +53,17 @@ class UnitPublisher(Protocol):
         refresh_summary: bool,
         priority: Priority,
         dispatch_index: int,
+    ) -> None: ...
+
+    def publish_emotion_stats(self, *, end_user_id: str, inflight_token: str) -> None: ...
+
+    def publish_implicit_emotions(
+        self,
+        *,
+        end_user_id: str,
+        workspace_id: str | None,
+        inflight_token: str,
+        mode: str,
     ) -> None: ...
 
     def publish_interest_distribution(
@@ -68,3 +97,9 @@ class UnitPublisher(Protocol):
     ) -> str: ...
 
     def publish_scene_summary(self, *, payload: dict[str, object], priority: Priority) -> str: ...
+
+    def publish_reembed_job(self, *, job_id: str) -> str | None: ...
+
+    def publish_reembed_end_user(
+        self, *, job_id: str, end_user_id: str
+    ) -> str | None: ...

@@ -52,7 +52,7 @@ const TimelineToolGroup: FC<TimelineToolGroupProps> = ({ steps, hasFollowingCont
   const title = t('workflow.timelineToolCallsTitle', { count: steps.length })
 
   return (
-    <div className="rb:mb-4">
+    <div className="rb:mb-2">
       <button
         type="button"
         aria-expanded={expanded}

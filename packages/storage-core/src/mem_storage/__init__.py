@@ -22,6 +22,7 @@ from .errors import (
 )
 from .factory import create_storage
 from .interface import StorageBackend
+from .path_safety import UnsafeStorageKey, validate_storage_key
 from .object_keys import (
     ObjectKeyError,
     ObjectKeyInvalid,
@@ -49,6 +50,8 @@ __all__ = [
     "S3Storage",
     "S3StorageConfig",
     "StorageBackend",
+    "UnsafeStorageKey",
+    "validate_storage_key",
     "StorageConfig",
     "StorageConfigError",
     "StorageConnectionError",

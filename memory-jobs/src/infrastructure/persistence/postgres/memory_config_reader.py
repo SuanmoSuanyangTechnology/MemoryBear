@@ -15,7 +15,6 @@ from __future__ import annotations
 import logging
 import uuid
 from collections.abc import Callable
-from types import SimpleNamespace
 
 import sqlalchemy as sa
 from sqlalchemy.orm import Session
@@ -24,12 +23,11 @@ from src.application.ports.write.memory_config import (
     MemoryConfigRejected,
     MemoryConfigSettings,
 )
-from src.models import (
-    MemoryConfigRow,
-    ModelConfig,
-    Workspace,
-    WorkspaceDefaultModelPreset,
+from src.infrastructure.persistence.postgres.model_refs import (
+    ModelRefProblem,
+    resolve_model_ref,
 )
+from src.models import MemoryConfigRow, Workspace
 
 logger = logging.getLogger(__name__)
 
@@ -61,29 +59,12 @@ class _WorkspaceModels:
 
 
 def _workspace_model_row(session, parsed):
-    workspace = session.execute(
+    return session.execute(
         sa.select(Workspace)
         .join(MemoryConfigRow, MemoryConfigRow.workspace_id == Workspace.id)
         .where(MemoryConfigRow.config_id == parsed)
         .limit(1)
     ).scalar_one_or_none()
-    if workspace is None:
-        return None
-    if workspace.is_default_config:
-        preset = session.execute(
-            sa.select(WorkspaceDefaultModelPreset)
-            .where(WorkspaceDefaultModelPreset.singleton_key == "default")
-            .limit(1)
-        ).scalar_one_or_none()
-        if preset is not None:
-            return SimpleNamespace(
-                llm=preset.llm_model_config_id,
-                embedding=preset.embedding_model_config_id,
-                vision=preset.vision_model_config_id,
-                audio=preset.audio_model_config_id,
-                video=preset.video_model_config_id,
-            )
-    return workspace
 
 
 class PostgresMemoryConfigReader:
@@ -130,8 +111,11 @@ class PostgresMemoryConfigReader:
             return None
         return str(value) if value is not None else None
 
-    def validate_embedding_model(self, config_id: str, model_id: str) -> None:
-        """API parity: the model must exist for this tenant and be active."""
+    def validate_embedding_model(self, config_id: str, model_id: str) -> str:
+        """API parity: the model must exist for this tenant and be active.
+
+        Returns the model's display name for the Embedding alert caller.
+        """
 
         try:
             config_uuid = uuid.UUID(str(config_id))
@@ -140,27 +124,12 @@ class PostgresMemoryConfigReader:
             raise MemoryConfigRejected("invalid embedding model id") from exc
         try:
             with self._session_factory() as session:
-                tenant = session.execute(
-                    sa.select(Workspace.tenant_id)
-                    .join(MemoryConfigRow, MemoryConfigRow.workspace_id == Workspace.id)
-                    .where(MemoryConfigRow.config_id == config_uuid)
-                    .limit(1)
-                ).scalar_one_or_none()
-                if tenant is None:
+                row = _workspace_model_row(session, config_uuid)
+                if row is None or row.tenant_id is None:
                     raise MemoryConfigRejected(
                         f"workspace tenant not found for config {config_uuid}"
                     )
-                row = session.execute(
-                    sa.select(ModelConfig.id, ModelConfig.is_active)
-                    .where(
-                        ModelConfig.id == model_uuid,
-                        sa.or_(
-                            ModelConfig.tenant_id == tenant,
-                            ModelConfig.is_public.is_(True),
-                        ),
-                    )
-                    .limit(1)
-                ).first()
+                result = resolve_model_ref(session, model_uuid, tenant_id=row.tenant_id)
         except MemoryConfigRejected:
             raise
         except Exception as exc:  # noqa: BLE001 - API fails the task on read errors
@@ -173,12 +142,66 @@ class PostgresMemoryConfigReader:
             raise MemoryConfigRejected(
                 f"embedding model validation failed: {type(exc).__name__}"
             ) from exc
-        if row is None:
+        if result.problem in (
+            ModelRefProblem.MISSING,
+            ModelRefProblem.INVALID,
+            ModelRefProblem.NOT_FOUND,
+            ModelRefProblem.OTHER_TENANT,
+        ):
             raise MemoryConfigRejected(
                 f"embedding model {model_uuid} is not available for this workspace"
             )
-        if not row.is_active:
+        if result.problem is ModelRefProblem.INACTIVE:
             raise MemoryConfigRejected(f"embedding model {model_uuid} is inactive")
+        if result.model is None:
+            raise MemoryConfigRejected(
+                f"embedding model {model_uuid} is not available for this workspace"
+            )
+        return str(result.model.name or "")
+
+    def embedding_target(self, config_id: str) -> tuple[str, str] | None:
+        """Resolve the tenant and embedding model from one session.
+
+        Both values feed the embedding factory, so they must come from the same
+        snapshot: reading them through separate sessions (``tenant_id`` +
+        ``workspace_models``) can pair a tenant with a model that was never
+        active for it. Read failures are not caught here — the RAG unit classifies
+        them as transient and retries, whereas collapsing them into "not found"
+        would acknowledge a queued write that was never indexed.
+
+        Returns ``None`` only when the config/workspace row is missing, and
+        raises ``MemoryConfigRejected`` when the row exists but the embedding
+        slot is unset, unknown or inactive.
+        """
+
+        parsed = uuid.UUID(str(config_id))
+        with self._session_factory() as session:
+            workspace = _workspace_model_row(session, parsed)
+            if workspace is None:
+                return None
+            tenant = workspace.tenant_id
+            if tenant is None:
+                raise MemoryConfigRejected(
+                    f"workspace tenant not found for config {parsed}"
+                )
+            result = resolve_model_ref(session, workspace.embedding, tenant_id=tenant)
+            if result.problem in (ModelRefProblem.MISSING, ModelRefProblem.INVALID):
+                raise MemoryConfigRejected(
+                    f"embedding model not configured for config {parsed}"
+                )
+            if result.problem in (ModelRefProblem.NOT_FOUND, ModelRefProblem.OTHER_TENANT):
+                raise MemoryConfigRejected(
+                    f"embedding model {result.model_id} is not available for this workspace"
+                )
+            if result.problem is ModelRefProblem.INACTIVE:
+                raise MemoryConfigRejected(
+                    f"embedding model {result.model_id} is inactive"
+                )
+            if result.model_id is None:
+                raise MemoryConfigRejected(
+                    f"embedding model not configured for config {parsed}"
+                )
+            return str(tenant), str(result.model_id)
 
     def settings(self, config_id: str) -> MemoryConfigSettings:
         try:

@@ -10,6 +10,7 @@ import type { ApplicationDetailModalRef } from './components/ApplicationDetailMo
 import AddToWorkspaceModal from './components/AddToWorkspaceModal';
 import type { AddToWorkspaceModalRef } from './components/AddToWorkspaceModal';
 import SearchInput from '@/components/SearchInput'
+import { usePermission } from '@/hooks/usePermission'
 import RbCard from '@/components/RbCard';
 import type { AppAssetItem, AppAssetsQuery, Categories } from './types'
 import AppTypeIcon from './components/AppTypeIcon';
@@ -17,6 +18,8 @@ import AppTypeIcon from './components/AppTypeIcon';
 /** Tenant application catalog with category filtering and progressive loading. */
 const Applications = () => {
   const { t, i18n } = useTranslation();
+  const { hasAction } = usePermission();
+  const canAcquire = hasAction('business.resources:app:acquire');
   const [keyword, setKeyword] = useState('');
   const [category, setCategory] = useState('all');
   const detailModalRef = useRef<ApplicationDetailModalRef>(null);
@@ -77,7 +80,7 @@ const Applications = () => {
                 <p className="rb:mt-2 rb:text-gray-600 rb:text-xs rb:font-normal!"><UserOutlined /> {item.publisher_name} · <EyeOutlined /> {item.view_count}</p>
               </div>
             }
-            extra={<Button type="text" icon={<PlusOutlined />} aria-label={t('resourceCenter.add')} onClick={event => { event.stopPropagation(); addModalRef.current?.handleOpen(item.id); }} />}
+            extra={canAcquire ? <Button type="text" icon={<PlusOutlined />} aria-label={t('resourceCenter.add')} onClick={event => { event.stopPropagation(); addModalRef.current?.handleOpen(item.id); }} /> : null}
             className="rb:group/card rb:cursor-pointer"
             onClick={() => detailModalRef.current?.handleOpen(item.id)}
           >
@@ -89,7 +92,7 @@ const Applications = () => {
           </RbCard>
         )}
       />
-      <ApplicationDetailModal ref={detailModalRef} onAdd={(id) => addModalRef.current?.handleOpen(id)} categories={categories} />
+      <ApplicationDetailModal ref={detailModalRef} onAdd={canAcquire ? (id) => addModalRef.current?.handleOpen(id) : undefined} categories={categories} />
       <AddToWorkspaceModal ref={addModalRef} />
     </Flex>
   );

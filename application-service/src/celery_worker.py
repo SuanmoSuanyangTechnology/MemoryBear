@@ -9,12 +9,24 @@ modules so their names are registered.
 
 from __future__ import annotations
 
-from celery.signals import worker_process_init, worker_process_shutdown
+from celery.signals import worker_init, worker_process_init, worker_process_shutdown
+from redbear_model.bindings import client as references
 
 from . import tasks  # noqa: F401  (registers both task names)
+from .bootstrap import get_settings, resolve_bootstrap_paths
 from .celery_app import celery_app  # noqa: F401  (CLI target)
 
 __all__ = ["celery_app"]
+
+
+@worker_init.connect
+def _configure_model_references(**_: object) -> None:
+    settings = get_settings()
+    references.activate_worker(
+        "application", mode=settings.deployment_mode,
+        auth_mode=settings.application_service_auth_mode,
+        root=resolve_bootstrap_paths().repository_root,
+    )
 
 
 @worker_process_init.connect

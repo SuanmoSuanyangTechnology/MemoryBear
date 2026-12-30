@@ -12,7 +12,7 @@ from src.common.normalization import as_utc_naive, resolve_timezone
 from src.repositories.emotion_analytics import EmotionRepository
 from src.repositories.emotion_backfill_mutation import EmotionBackfillMutationRepository
 from src.runtime import ProfileRuntime
-from src.services.emotion_calculations import EmotionCalculations
+from src.services.emotion_calculations import EmotionCalculations, Surface
 from src.services.end_user import EndUserService
 
 logger = logging.getLogger(__name__)
@@ -41,21 +41,36 @@ class EmotionAnalyticsService:
         value: str,
         start: str | None,
         end: str | None,
-        limit: int,
+        limit: int | None,
         language: str,
+        surface: Surface = "v1",
     ):
         uid = await self.authorize(workspace_id, value)
+        if surface == "admin":
+            return await self.calc.get_emotion_tags_admin(
+                str(uid), start_date=start, end_date=end, limit=limit, language=language
+            )
         return await self.calc.get_emotion_tags(
-            str(uid), start_date=start, end_date=end, limit=limit, language=language
+            str(uid),
+            start_date=start,
+            end_date=end,
+            limit=10 if limit is None else limit,
+            language=language,
         )
 
-    async def wordcloud(self, workspace_id: UUID, value: str, limit: int):
+    async def wordcloud(
+        self, workspace_id: UUID, value: str, limit: int, surface: Surface = "v1"
+    ):
         uid = await self.authorize(workspace_id, value)
-        return await self.calc.get_emotion_wordcloud(str(uid), limit=limit)
+        return await self.calc.get_emotion_wordcloud(str(uid), limit=limit, surface=surface)
 
-    async def health(self, workspace_id: UUID, value: str, time_range: str):
+    async def health(
+        self, workspace_id: UUID, value: str, time_range: str, surface: Surface = "v1"
+    ):
         uid = await self.authorize(workspace_id, value)
-        return await self.calc.calculate_emotion_health_index(str(uid), time_range)
+        return await self.calc.calculate_emotion_health_index(
+            str(uid), time_range, surface=surface
+        )
 
     async def suggestions(self, workspace_id: UUID, value: str):
         uid = await self.authorize(workspace_id, value)
@@ -92,6 +107,7 @@ class EmotionAnalyticsService:
         sort: str = "asc",
         start: date | None = None,
         end: date | None = None,
+        surface: Surface = "v1",
     ):
         user_id = await self.authorize(workspace_id, value)
         if not timezone or not timezone.strip():
@@ -123,8 +139,13 @@ class EmotionAnalyticsService:
         )
         items = []
         for row in rows:
-            item = self.calc._format_daily_row(row, language, include_summary=not overview)
-            item["data_quality"] = "normal" if row["dialogue_count"] >= 5 else "too_few"
+            item = self.calc._format_daily_row(
+                row, language, include_summary=not overview, surface=surface
+            )
+            classified = sum(entry["count"] for entry in item["emotions"])
+            item["data_quality"] = (
+                "normal" if classified >= self.calc.TOO_FEW_THRESHOLD else "too_few"
+            )
             items.append(item)
         if not overview:
             return {
@@ -150,9 +171,9 @@ class EmotionAnalyticsService:
                 "title": "仅一天数据",
                 "message": "仅有一天情绪数据，无法进行对比分析",
             }
-        elif all(row["dialogue_count"] >= 5 for row in rows):
+        elif all(item["data_quality"] == "normal" for item in items):
             quality = "normal"
-            conclusion = self.calc._build_conclusion(rows[0], rows[1], language)
+            conclusion = self.calc._build_conclusion(rows[0], rows[1], language, surface)
         else:
             quality = "too_few"
             conclusion = {
@@ -162,7 +183,7 @@ class EmotionAnalyticsService:
             }
         return {
             "data_quality": quality,
-            "summary": self.calc._build_summary(rows),
+            "summary": self.calc._build_summary(rows, surface),
             "conclusion": conclusion,
             "items": items,
         }

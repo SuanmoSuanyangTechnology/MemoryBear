@@ -19,13 +19,13 @@ from collections.abc import Iterable
 from typing import Any
 
 from error_core.codes import BizCode
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, attributes
 
 from src.core.cache import invalidate_cache_sync
 from src.core.datetime_utils import utcnow_naive
 from src.core.exceptions import BusinessException
 from src.i18n import translate
-from src.integrations import model_service
+from src.integrations import memory_enterprise, model_service
 from src.invalidation_notify import notify_user_sync
 from src.models.memory_config_model import MemoryConfig
 from src.models.user_model import User
@@ -337,21 +337,29 @@ def _resolve_create_payload(
     locale: str,
 ) -> WorkspaceCreate:
     if workspace.is_default_config:
-        resolved = workspace.model_copy(update=_default_model_values(db))
-        # The preset lookup above autobegins a read-only transaction; end it before
-        # the model-service HTTP call so no pooled connection is held across the gate.
+        explicit_selection = {
+            slot: getattr(workspace, slot)
+            for slot in WORKSPACE_MODEL_SLOTS
+            if getattr(workspace, slot, None) is not None
+        }
+        # End the duplicate-name read transaction before calling model-service.
         db.rollback()
-        issues = _run_selection_gate(
+        values = model_service.resolve_default_workspace_models(
             tenant_id=tenant_id,
             actor_id=actor_id,
             actor_name=actor_name,
-            selection=_extract_model_values(resolved),
-            static_check=False,
-            probe_slots=WORKSPACE_MODEL_SLOTS,
+            selection=explicit_selection,
             language=locale,
         )
-        if issues:
-            _raise_model_config_error(issues, locale)
+        missing = [slot for slot in WORKSPACE_MODEL_SLOTS if not values.get(slot)]
+        if missing:
+            raise BusinessException(f"默认模型配置不完整: {missing}", code=BizCode.CONFIG_MISSING)
+        resolved = workspace.model_copy(
+            update={
+                **{slot: values[slot] for slot in WORKSPACE_MODEL_SLOTS},
+                "is_default_config": False,
+            }
+        )
         return resolved
 
     # The duplicate-name check autobegins a read-only transaction; end it before the
@@ -466,13 +474,41 @@ def create_workspace(
         db_workspace.memory_config = config_id
         db.flush()
         db.refresh(db_workspace)
+        workspace_id = db_workspace.id
+        initialize_presets = db_workspace.storage_type == "neo4j"
         db.commit()
-        logger.info("工作空间 %s 及相关资源创建完成并已提交", db_workspace.id)
+        logger.info("工作空间 %s 及相关资源创建完成并已提交", workspace_id)
+        # 仅 Neo4j 空间在提交后初始化本体；失败只记日志，不回滚工作空间。
+        if initialize_presets:
+            _initialize_workspace_ontology_presets(tenant_id, workspace_id)
         return db_workspace
     except Exception as exc:
         logger.error("工作空间创建失败: %s - %s", workspace.name, exc)
         db.rollback()
         raise
+
+
+def _initialize_workspace_ontology_presets(
+    tenant_id: uuid.UUID, workspace_id: uuid.UUID
+) -> None:
+    """为已提交的工作空间补齐四套预设本体副本；失败只记日志，不回滚工作空间。"""
+    try:
+        data = memory_enterprise.initialize_workspace_ontology_presets(
+            tenant_id=tenant_id, workspace_id=workspace_id
+        )
+        logger.info(
+            "工作空间本体预设初始化成功: workspace_id=%s created=%s existing=%s",
+            workspace_id,
+            data.get("created_count"),
+            data.get("existing_count"),
+        )
+    except Exception:
+        logger.error(
+            "工作空间本体预设初始化失败，可稍后用原 ID 重试: tenant_id=%s workspace_id=%s",
+            tenant_id,
+            workspace_id,
+            exc_info=True,
+        )
 
 
 def _try_invalidate(prefix: str) -> None:
@@ -626,39 +662,18 @@ def update_workspace_member_roles(
             f"成员 {updates[0].id} 不存在", code=BizCode.NOT_FOUND
         )
 
-    pairs = workspace_repository.get_members_by_workspace(db, workspace_id)
-    all_members = [member for member, _user in pairs]
-    member_map = {member.id: member for member in all_members}
+    # 待改成员的取值来自上面已解析的成员行（get_member_row_by_id 口径，不过滤
+    # User.is_active）：账号被停用但成员关系还在时，管理员仍应能改他的角色，与
+    # DELETE 成员的口径一致。
+    #
+    # 这里不校验「至少保留一个空间管理员」：PRD 7.4 与 AUTH-05 明确空间管理员可以
+    # 为零（新建空间本就不强制指定管理员），租户管理员始终能进入并治理该空间。
+    target_members = {member.id: member for _, member, _ in resolved}
 
-    update_ids = set()
     for upd in updates:
-        if upd.id not in member_map:
-            raise BusinessException(
-                f"成员 {upd.id} 不存在于工作空间 {workspace_id}",
-                code=BizCode.NOT_FOUND,
-            )
-
-        member = member_map[upd.id]
-        if member.workspace_id != workspace_id:
-            raise BusinessException(
-                f"成员 {upd.id} 不属于工作空间 {workspace_id}",
-                code=BizCode.NOT_FOUND,
-            )
+        member = target_members[upd.id]
         if member.user_id == user.id:
             raise BusinessException("不能修改自己的角色", code=BizCode.BAD_REQUEST)
-        update_ids.add(upd.id)
-
-    managers_after_update = [
-        member
-        for member in all_members
-        if member.id not in update_ids and member.role == WorkspaceRole.manager
-    ]
-    for upd in updates:
-        if upd.role == WorkspaceRole.manager:
-            managers_after_update.append(member_map[upd.id])
-
-    if len(managers_after_update) == 0:
-        raise BusinessException("工作空间至少需要一个管理员", code=BizCode.BAD_REQUEST)
 
     try:
         for upd in updates:
@@ -673,7 +688,7 @@ def update_workspace_member_roles(
             len(updates),
         )
         for upd in updates:
-            notify_user_sync(str(member_map[upd.id].user_id))
+            notify_user_sync(str(target_members[upd.id].user_id))
         return updated_pairs
     except Exception as exc:
         db.rollback()
@@ -683,6 +698,54 @@ def update_workspace_member_roles(
         raise BusinessException(
             f"更新成员角色失败: {exc}", code=BizCode.INTERNAL_ERROR
         ) from exc
+
+
+def _reconcile_workspace_state(db: Session, target_user: User, actor: User) -> bool:
+    """成员关系变更后校正账号空间指针与启用状态，返回是否有改动。
+
+    - 仍有有效空间：指针为空或指向失效空间时回填到某个剩余空间，避免
+      /api/workspaces/storage 等读 current_workspace_id 的接口报 1002。
+    - 已无有效空间：普通账号自动禁用（超管、操作者本人、租户联系人除外）；
+      分配空间不反向自动启用账号。调用方负责提交事务。
+    """
+
+    # sync session 是 autoflush=False：先 flush 待提交的成员变更，下面的查询
+    # 才能看到最新成员关系，否则会读到刚被移除的旧状态。
+    db.flush()
+    memberships = workspace_repository.get_user_workspace_memberships(
+        db, target_user.id
+    )
+    if memberships:
+        valid_ids = {workspace.id for workspace, _ in memberships}
+        if target_user.current_workspace_id not in valid_ids:
+            target_user.current_workspace_id = memberships[0][0].id
+            logger.info(
+                "用户 %s 的当前空间已失效，回退到剩余空间 %s",
+                target_user.username,
+                target_user.current_workspace_id,
+            )
+            return True
+        return False
+
+    if (
+        not target_user.is_active
+        or target_user.is_superuser
+        or target_user.id == actor.id
+    ):
+        return False
+    tenant = management.get_tenant_by_id(db, target_user.tenant_id)
+    if tenant and tenant.contact_email and tenant.contact_email == target_user.email:
+        logger.info(
+            "用户 %s 被移出最后一个有效空间，但为租户联系人，跳过自动禁用",
+            target_user.username,
+        )
+        return False
+
+    target_user.is_active = False
+    logger.info(
+        "用户 %s 被移出最后一个有效空间，账号已自动禁用", target_user.username
+    )
+    return True
 
 
 def delete_workspace_member(db: Session, member_id: uuid.UUID, user: User) -> None:
@@ -726,6 +789,8 @@ def delete_workspace_member(db: Session, member_id: uuid.UUID, user: User) -> No
         )
         # 幂等重试要能补齐清理：上一次成员关系已提交但踢下线/通知失败时，
         # 重试只返回成功会让 token 与快照一直停在旧状态。
+        if _reconcile_workspace_state(db, deleted_user, user):
+            db.commit()
         SessionService.invalidate_all_user_tokens(str(workspace_member.user_id))
         notify_user_sync(str(workspace_member.user_id))
         return
@@ -737,9 +802,9 @@ def delete_workspace_member(db: Session, member_id: uuid.UUID, user: User) -> No
         if deleted_user.current_workspace_id == workspace_id:
             deleted_user.current_workspace_id = None
 
-        # 不因「没有空间了」连带停用账号：无空间是产品支持的正常状态（登录后落到
-        # 租户首页、用户列表按「未分配空间」筛选、详情展示「暂未分配空间」）。
-        # 停用是管理员对账号的显式处置，交给停用接口，不在这里隐式发生。
+        # 普通账号被移出最后一个有效空间时自动禁用；仍有剩余空间时把失效的
+        # 当前空间指针回填到剩余空间（分配空间不反向自动启用账号）。
+        _reconcile_workspace_state(db, deleted_user, user)
 
         db.commit()
         logger.info(
@@ -917,6 +982,8 @@ def switch_workspace(db: Session, workspace_id: uuid.UUID, user: User) -> None:
 
     try:
         user.current_workspace_id = workspace_id
+        # The request fallback can already equal the selected ID without being persisted.
+        attributes.flag_modified(user, "current_workspace_id")
         db.commit()
         notify_user_sync(str(user.id))
         logger.info("用户 %s 成功切换工作空间为 %s", user.username, workspace_id)

@@ -7,12 +7,10 @@ from collections import defaultdict
 from datetime import date, datetime
 from typing import Any
 
+from redbear_model.emotion.contracts import leaf_display_name
+
 from src.common.normalization import datetime_to_epoch_ms
-from src.services.display.emotions import (
-    EMOTION_NAMES_EN,
-    EMOTION_NAMES_ZH,
-    normalize_emotion_type_or_raw,
-)
+from src.services.display.emotions import normalize_emotion_type_or_raw
 
 _REFLECTION_COUNT_KEYS = (
     "entity_merged_count",
@@ -24,11 +22,11 @@ _REFLECTION_COUNT_KEYS = (
 
 
 def _emotion_label(code: str, lang: str) -> str:
-    """引擎卡片情绪文案：zh 用中文名，en 用小写英文名；未知 code 原样返回。"""
-    if lang == "en":
-        name = EMOTION_NAMES_EN.get(code)
-        return name.lower() if name is not None else code
-    return EMOTION_NAMES_ZH.get(code, code)
+    """按二级情绪名称展示，未知编码原样返回。"""
+    name = leaf_display_name(code, lang)
+    if name is None:
+        return code
+    return name.lower() if lang == "en" else name
 
 
 def _as_count(value: Any) -> int:

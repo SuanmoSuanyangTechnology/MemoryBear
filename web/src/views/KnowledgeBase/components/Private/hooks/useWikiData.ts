@@ -26,6 +26,7 @@ const parseWikiData = async (knowledgeBaseId: string, t: TFunction): Promise<Wik
       page_types: PAGE_TYPES,
       page,
       pagesize: 200,
+      sort_by: 'folder_path'
     });
     pageItems.push(...response.items);
     hasNext = response.page.hasnext;

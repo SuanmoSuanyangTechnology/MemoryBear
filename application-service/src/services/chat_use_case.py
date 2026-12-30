@@ -286,12 +286,8 @@ async def prepare_chat(
 
         release_id = active_release.id
 
-    if app_type == AppType.AGENT:
-        # The thinking switch stays off unless the agent is configured for deep
-        # thinking and the request explicitly asks for it.
-        agent_config = runtime_config
-        if not (agent_config.model_parameters.get("deep_thinking", False) and payload.thinking):
-            agent_config.model_parameters["deep_thinking"] = False
+    # Deep thinking follows the resolved config's model_parameters.deep_thinking
+    # only; the request's thinking flag no longer gates it.
 
     return ChatPreparation(
         app_id=app_id,
@@ -349,7 +345,7 @@ async def chat_stream(prep: ChatPreparation) -> AsyncIterator[str]:
                     memory=True,
                     storage_type=prep.storage_type,
                     user_rag_memory_id=prep.user_rag_memory_id,
-                    thinking=bool(payload.thinking),
+                    thinking=True,
                     files=payload.files,
             ):
                 yield event
@@ -458,7 +454,7 @@ async def chat_complete(prep: ChatPreparation) -> dict:
                 memory=True,
                 storage_type=prep.storage_type,
                 user_rag_memory_id=prep.user_rag_memory_id,
-                thinking=bool(payload.thinking),
+                thinking=True,
                 files=payload.files,
             )
         return success(data=ChatResponse(**result).model_dump(mode="json"), msg="对话回复生成成功")

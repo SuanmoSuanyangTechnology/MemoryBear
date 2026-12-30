@@ -9,6 +9,7 @@ from fastapi.responses import StreamingResponse
 from sqlalchemy.orm import Session
 
 from app.core.error_codes import BizCode
+from app.core.app_access import ensure_app_access
 from app.core.exceptions import BusinessException
 from app.core.logging_config import get_business_logger
 from app.core.response_utils import success
@@ -38,12 +39,13 @@ def create_annotation(
         db: Session = Depends(get_db),
         current_user: User = Depends(get_current_user),
 ):
+    ensure_app_access(db, current_user, app_id, write=True)
     workspace_id = current_user.current_workspace_id
     service = AnnotationService(db)
 
     setting = service.get_setting(app_id)
     if not setting or setting.enabled != 1:
-        raise BusinessException("请先在标注设置中启用标注功能并配置Embedding模型", BizCode.BAD_REQUEST)
+        raise BusinessException("请先在标注设置中启用标注功能并配置Embedding模型", BizCode.ANNOTATION_NOT_ENABLED)
 
     embedding = None
     try:
@@ -75,12 +77,13 @@ def get_annotation_hit_logs(
         db: Session = Depends(get_db),
         current_user: User = Depends(get_current_user),
 ):
+    ensure_app_access(db, current_user, app_id, write=False)
     service = AnnotationService(db)
-    annotation = service.get_annotation(annotation_id)
+    annotation = service.get_annotation(app_id, annotation_id)
     if not annotation:
         raise BusinessException("标注不存在", BizCode.NOT_FOUND)
 
-    items, total = service.list_hit_logs(annotation_id, page, pagesize)
+    items, total = service.list_hit_logs(app_id, annotation_id, page, pagesize)
     data = [annotation_schema.AnnotationHitLogItem.model_validate(item) for item in items]
     meta = PageMeta(page=page, pagesize=pagesize, total=total, hasnext=(page * pagesize) < total)
     return success(data=PageData(page=meta, items=data))
@@ -96,6 +99,7 @@ def list_annotations(
         db: Session = Depends(get_db),
         current_user: User = Depends(get_current_user),
 ):
+    ensure_app_access(db, current_user, app_id, write=False)
     service = AnnotationService(db)
     items, total = service.list_annotations(app_id, search, page, pagesize)
 
@@ -113,6 +117,7 @@ def get_annotation_settings(
         db: Session = Depends(get_db),
         current_user: User = Depends(get_current_user),
 ):
+    ensure_app_access(db, current_user, app_id, write=False)
     service = AnnotationService(db)
     setting = service.get_setting(app_id)
     if not setting:
@@ -140,6 +145,7 @@ def update_annotation_settings(
         db: Session = Depends(get_db),
         current_user: User = Depends(get_current_user),
 ):
+    ensure_app_access(db, current_user, app_id, write=True)
     workspace_id = current_user.current_workspace_id
     service = AnnotationService(db)
     setting = service.update_setting(
@@ -168,6 +174,7 @@ def export_annotations(
         db: Session = Depends(get_db),
         current_user: User = Depends(get_current_user),
 ):
+    ensure_app_access(db, current_user, app_id, write=False)
     service = AnnotationService(db)
     annotations = service.export_all(app_id)
 
@@ -205,8 +212,9 @@ def get_annotation(
         db: Session = Depends(get_db),
         current_user: User = Depends(get_current_user),
 ):
+    ensure_app_access(db, current_user, app_id, write=False)
     service = AnnotationService(db)
-    annotation = service.get_annotation(annotation_id)
+    annotation = service.get_annotation(app_id, annotation_id)
     if not annotation:
         raise BusinessException("标注不存在", BizCode.NOT_FOUND)
     return success(data=annotation_schema.Annotation.model_validate(annotation))
@@ -221,11 +229,16 @@ def update_annotation(
         db: Session = Depends(get_db),
         current_user: User = Depends(get_current_user),
 ):
+    ensure_app_access(db, current_user, app_id, write=True)
     service = AnnotationService(db)
+
+    annotation = service.get_annotation(app_id, annotation_id)
+    if not annotation:
+        raise BusinessException("标注不存在", BizCode.NOT_FOUND)
 
     setting = service.get_setting(app_id)
     if not setting or setting.enabled != 1:
-        raise BusinessException("请先在标注设置中启用标注功能并配置Embedding模型", BizCode.BAD_REQUEST)
+        raise BusinessException("请先在标注设置中启用标注功能并配置Embedding模型", BizCode.ANNOTATION_NOT_ENABLED)
 
     embedding = None
     if payload.question:
@@ -238,6 +251,7 @@ def update_annotation(
             logger.warning(f"重新生成Embedding失败: {e}")
 
     annotation = service.update_annotation(
+        app_id=app_id,
         annotation_id=annotation_id,
         question=payload.question,
         answer=payload.answer,
@@ -255,6 +269,7 @@ def delete_all_annotations(
         db: Session = Depends(get_db),
         current_user: User = Depends(get_current_user),
 ):
+    ensure_app_access(db, current_user, app_id, write=True)
     service = AnnotationService(db)
     result = service.delete_all(app_id)
     return success(data=annotation_schema.BatchDeleteResult(count=result["count"]))
@@ -268,8 +283,9 @@ def delete_annotation(
         db: Session = Depends(get_db),
         current_user: User = Depends(get_current_user),
 ):
+    ensure_app_access(db, current_user, app_id, write=True)
     service = AnnotationService(db)
-    success_delete = service.delete_annotation(annotation_id)
+    success_delete = service.delete_annotation(app_id, annotation_id)
     if not success_delete:
         raise BusinessException("标注不存在", BizCode.NOT_FOUND)
     return success(msg="标注删除成功")
@@ -283,6 +299,7 @@ def import_annotations(
         db: Session = Depends(get_db),
         current_user: User = Depends(get_current_user),
 ):
+    ensure_app_access(db, current_user, app_id, write=True)
     workspace_id = current_user.current_workspace_id
     filename = (file.filename or "").lower()
     if not filename.endswith(".csv"):
@@ -315,7 +332,7 @@ def import_annotations(
 
     setting = service.get_setting(app_id)
     if not setting or setting.enabled != 1:
-        raise BusinessException("请先在标注设置中启用标注功能并配置Embedding模型", BizCode.BAD_REQUEST)
+        raise BusinessException("请先在标注设置中启用标注功能并配置Embedding模型", BizCode.ANNOTATION_NOT_ENABLED)
 
     config = None
     if setting.model_config_id:

@@ -22,6 +22,8 @@ from uuid import UUID
 
 from fastapi import APIRouter, Depends, File, Query, Request, UploadFile
 from fastapi.responses import StreamingResponse
+from mem_permission.enforcement import require_tenant_action, require_tenant_tab
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from ...errors import BizCode, BusinessException
@@ -41,6 +43,7 @@ from ...schemas.annotation_schema import (
     BatchImportResult,
 )
 from ...services.annotation_service import AnnotationService
+from ...services.asset_release_resolver import AssetReleaseResolver
 from ..dependencies import (
     API_KEY_ID_HEADER,
     Principal,
@@ -104,7 +107,7 @@ def _require_annotation_enabled(
 
     setting = service.get_setting(app_id)
     if not setting or setting.enabled != 1:
-        raise BusinessException(ENABLE_REQUIRED_MSG, BizCode.BAD_REQUEST)
+        raise BusinessException(ENABLE_REQUIRED_MSG, BizCode.ANNOTATION_NOT_ENABLED)
     return setting
 
 
@@ -121,7 +124,21 @@ def _setting_response(setting: AppAnnotationSetting) -> AnnotationSettingRespons
 # ==================== Manager face ====================
 
 
-@router.post("", summary="创建标注", response_model=ApiResponse)
+@router.post(
+    "",
+    summary="创建标注",
+    response_model=ApiResponse,
+    dependencies=[
+        Depends(
+            require_tenant_action(
+                "business.application",
+                "annotation_create",
+                "log_annotation",
+                resource_guard="application_write",
+            )
+        )
+    ],
+)
 def create_annotation(
     app_id: UUID,
     payload: AnnotationCreate,
@@ -154,7 +171,18 @@ def create_annotation(
     return success(data=Annotation.model_validate(annotation), msg="创建标注成功")
 
 
-@router.get("/{annotation_id}/hit-logs", summary="获取标注命中历史", response_model=ApiResponse)
+@router.get(
+    "/{annotation_id}/hit-logs",
+    summary="获取标注命中历史",
+    response_model=ApiResponse,
+    dependencies=[
+        Depends(
+            require_tenant_tab(
+                "business.application", "log_annotation", resource_guard="application"
+            )
+        )
+    ],
+)
 def get_annotation_hit_logs(
     app_id: UUID,
     annotation_id: UUID,
@@ -164,17 +192,28 @@ def get_annotation_hit_logs(
     pagesize: int = 20,
 ):
     service = AnnotationService(db)
-    annotation = service.get_annotation(annotation_id)
+    annotation = service.get_annotation(app_id, annotation_id)
     if not annotation:
         raise BusinessException(ANNOTATION_NOT_FOUND_MSG, BizCode.NOT_FOUND)
 
-    items, total = service.list_hit_logs(annotation_id, page, pagesize)
+    items, total = service.list_hit_logs(app_id, annotation_id, page, pagesize)
     data = [AnnotationHitLogItem.model_validate(item) for item in items]
     meta = PageMeta(page=page, pagesize=pagesize, total=total, hasnext=(page * pagesize) < total)
     return success(data=PageData(page=meta, items=data))
 
 
-@router.get("", summary="获取标注列表", response_model=ApiResponse)
+@router.get(
+    "",
+    summary="获取标注列表",
+    response_model=ApiResponse,
+    dependencies=[
+        Depends(
+            require_tenant_tab(
+                "business.application", "log_annotation", resource_guard="application"
+            )
+        )
+    ],
+)
 def list_annotations(
     app_id: UUID,
     workspace_id: WorkspaceId,
@@ -194,7 +233,18 @@ def list_annotations(
 # ==================== Annotation settings (before /{annotation_id}) ====================
 
 
-@router.get("/settings", summary="获取标注设置", response_model=ApiResponse)
+@router.get(
+    "/settings",
+    summary="获取标注设置",
+    response_model=ApiResponse,
+    dependencies=[
+        Depends(
+            require_tenant_tab(
+                "business.application", "log_annotation", resource_guard="application"
+            )
+        )
+    ],
+)
 def get_annotation_settings(
     app_id: UUID,
     workspace_id: WorkspaceId,
@@ -216,7 +266,21 @@ def get_annotation_settings(
     return success(data=_setting_response(setting), msg="获取标注设置成功")
 
 
-@router.put("/settings", summary="更新标注设置", response_model=ApiResponse)
+@router.put(
+    "/settings",
+    summary="更新标注设置",
+    response_model=ApiResponse,
+    dependencies=[
+        Depends(
+            require_tenant_action(
+                "business.application",
+                "annotation_settings",
+                "log_annotation",
+                resource_guard="application_write",
+            )
+        )
+    ],
+)
 def update_annotation_settings(
     app_id: UUID,
     payload: AnnotationSettingUpdate,
@@ -237,7 +301,20 @@ def update_annotation_settings(
 # ==================== Batch operations (before /{annotation_id}) ====================
 
 
-@router.get("/export", summary="批量导出标注")
+@router.get(
+    "/export",
+    summary="批量导出标注",
+    dependencies=[
+        Depends(
+            require_tenant_action(
+                "business.application",
+                "annotation_export",
+                "log_annotation",
+                resource_guard="application",
+            )
+        )
+    ],
+)
 def export_annotations(
     app_id: UUID,
     workspace_id: WorkspaceId,
@@ -273,7 +350,18 @@ def export_annotations(
 # ==================== Annotation by id ====================
 
 
-@router.get("/{annotation_id}", summary="获取标注详情", response_model=ApiResponse)
+@router.get(
+    "/{annotation_id}",
+    summary="获取标注详情",
+    response_model=ApiResponse,
+    dependencies=[
+        Depends(
+            require_tenant_tab(
+                "business.application", "log_annotation", resource_guard="application"
+            )
+        )
+    ],
+)
 def get_annotation(
     app_id: UUID,
     annotation_id: UUID,
@@ -281,13 +369,27 @@ def get_annotation(
     db: DbSession,
 ):
     service = AnnotationService(db)
-    annotation = service.get_annotation(annotation_id)
+    annotation = service.get_annotation(app_id, annotation_id)
     if not annotation:
         raise BusinessException(ANNOTATION_NOT_FOUND_MSG, BizCode.NOT_FOUND)
     return success(data=Annotation.model_validate(annotation))
 
 
-@router.put("/{annotation_id}", summary="更新标注", response_model=ApiResponse)
+@router.put(
+    "/{annotation_id}",
+    summary="更新标注",
+    response_model=ApiResponse,
+    dependencies=[
+        Depends(
+            require_tenant_action(
+                "business.application",
+                "annotation_update",
+                "log_annotation",
+                resource_guard="application_write",
+            )
+        )
+    ],
+)
 def update_annotation(
     app_id: UUID,
     annotation_id: UUID,
@@ -297,6 +399,10 @@ def update_annotation(
     db: DbSession,
 ):
     service = AnnotationService(db)
+    annotation = service.get_annotation(app_id, annotation_id)
+    if not annotation:
+        raise BusinessException(ANNOTATION_NOT_FOUND_MSG, BizCode.NOT_FOUND)
+
     setting = _require_annotation_enabled(service, app_id)
 
     embedding = None
@@ -311,6 +417,7 @@ def update_annotation(
         )
 
     annotation = service.update_annotation(
+        app_id=app_id,
         annotation_id=annotation_id,
         question=payload.question,
         answer=payload.answer,
@@ -321,7 +428,21 @@ def update_annotation(
     return success(data=Annotation.model_validate(annotation))
 
 
-@router.delete("", summary="删除所有标注", response_model=ApiResponse)
+@router.delete(
+    "",
+    summary="删除所有标注",
+    response_model=ApiResponse,
+    dependencies=[
+        Depends(
+            require_tenant_action(
+                "business.application",
+                "annotation_delete",
+                "log_annotation",
+                resource_guard="application_write",
+            )
+        )
+    ],
+)
 def delete_all_annotations(
     app_id: UUID,
     workspace_id: WorkspaceId,
@@ -331,20 +452,48 @@ def delete_all_annotations(
     return success(data=BatchDeleteResult(count=result["count"]))
 
 
-@router.delete("/{annotation_id}", summary="删除标注", response_model=ApiResponse)
+@router.delete(
+    "/{annotation_id}",
+    summary="删除标注",
+    response_model=ApiResponse,
+    dependencies=[
+        Depends(
+            require_tenant_action(
+                "business.application",
+                "annotation_delete",
+                "log_annotation",
+                resource_guard="application_write",
+            )
+        )
+    ],
+)
 def delete_annotation(
     app_id: UUID,
     annotation_id: UUID,
     workspace_id: WorkspaceId,
     db: DbSession,
 ):
-    deleted = AnnotationService(db).delete_annotation(annotation_id)
+    deleted = AnnotationService(db).delete_annotation(app_id, annotation_id)
     if not deleted:
         raise BusinessException(ANNOTATION_NOT_FOUND_MSG, BizCode.NOT_FOUND)
     return success(msg="标注删除成功")
 
 
-@router.post("/import", summary="批量导入标注", response_model=ApiResponse)
+@router.post(
+    "/import",
+    summary="批量导入标注",
+    response_model=ApiResponse,
+    dependencies=[
+        Depends(
+            require_tenant_action(
+                "business.application",
+                "annotation_import",
+                "log_annotation",
+                resource_guard="application_write",
+            )
+        )
+    ],
+)
 def import_annotations(
     app_id: UUID,
     workspace_id: WorkspaceId,
@@ -417,7 +566,9 @@ def import_annotations(
 # ==================== /v1 API-key face ====================
 
 
-def _resolve_v1_app(request: Request, db: Session, principal: Principal) -> UUID | None:
+def _resolve_v1_app(
+    request: Request, db: Session, principal: Principal, *, write: bool = True
+) -> UUID:
     """Resolve the bound application of a ``/v1`` call.
 
     The gateway terminates the key and injects its row id (the principal carries
@@ -426,6 +577,10 @@ def _resolve_v1_app(request: Request, db: Session, principal: Principal) -> UUID
     principal's workspace, then publish-state and scope checks in the host's
     order. The ``service`` key type skips the publish check (not app-bound);
     keys without a resource keep the host's ``None`` passthrough.
+
+    Read/use callers may use a same-tenant active/published REFERENCE share of
+    the bound app. Callers mutating source-app management data (for example
+    annotations) must own the app in the key workspace.
     """
 
     raw_key_id = request.headers.get(API_KEY_ID_HEADER)
@@ -445,15 +600,38 @@ def _resolve_v1_app(request: Request, db: Session, principal: Principal) -> UUID
     if binding is None:
         raise BusinessException("API Key 无效或已过期", BizCode.API_KEY_INVALID)
 
-    if binding.resource_id and binding.type != "service":
-        app = db.get(App, binding.resource_id)
-        if not app or not app.current_release_id:
+    if not binding.resource_id:
+        raise BusinessException("API Key 未绑定应用", BizCode.API_KEY_INVALID)
+
+    app = db.execute(
+        select(App)
+        .join(cross_domain_read.workspaces, cross_domain_read.workspaces.c.id == App.workspace_id)
+        .where(
+            App.id == binding.resource_id,
+            App.is_active.is_(True),
+            cross_domain_read.workspaces.c.is_active.is_(True),
+            cross_domain_read.workspaces.c.tenant_id == principal.tenant_id,
+        )
+    ).scalar_one_or_none()
+    if app is None or (binding.type != "service" and not app.current_release_id):
+        if binding.type != "service":
             raise BusinessException("应用未发布，不可用", BizCode.APP_NOT_PUBLISHED)
+        raise BusinessException("API Key 未绑定应用", BizCode.API_KEY_INVALID)
+
+    if app.workspace_id != workspace_id and (
+        write
+        or not AssetReleaseResolver(db).can_access(
+            app_id=app.id,
+            workspace_id=workspace_id,
+            reference_tenant_id=principal.tenant_id,
+        )
+    ):
+        raise BusinessException("应用不可访问", BizCode.WORKSPACE_NO_ACCESS)
 
     if "app" not in (binding.scopes or []):
         raise BusinessException("缺少必须的权限范围：app", BizCode.API_KEY_INVALID_SCOPE)
 
-    return binding.resource_id
+    return app.id
 
 
 def _require_v1_annotation_enabled(
@@ -463,7 +641,7 @@ def _require_v1_annotation_enabled(
 
     setting = service.get_setting(app_id)
     if not setting or setting.enabled != 1:
-        raise BusinessException(ENABLE_REQUIRED_MSG_EN, BizCode.BAD_REQUEST)
+        raise BusinessException(ENABLE_REQUIRED_MSG_EN, BizCode.ANNOTATION_NOT_ENABLED)
     return setting
 
 
@@ -476,7 +654,7 @@ def v1_list_annotations(
     page: Annotated[int, Query(ge=1, description="页码，从 1 开始")] = 1,
     pagesize: Annotated[int, Query(ge=1, le=100, description="每页数量，最大 100")] = 20,
 ):
-    app_id = _resolve_v1_app(request, db, principal)
+    app_id = _resolve_v1_app(request, db, principal, write=False)
 
     service = AnnotationService(db)
     items, total = service.list_annotations(app_id, search, page, pagesize)
@@ -525,7 +703,7 @@ def v1_get_annotation_settings(
     principal: Caller,
     db: DbSession,
 ):
-    app_id = _resolve_v1_app(request, db, principal)
+    app_id = _resolve_v1_app(request, db, principal, write=False)
 
     service = AnnotationService(db)
     setting = service.get_setting(app_id)
@@ -574,11 +752,11 @@ def v1_update_annotation(
     app_id = _resolve_v1_app(request, db, principal)
 
     service = AnnotationService(db)
-    setting = _require_v1_annotation_enabled(service, app_id)
-
-    annotation = service.get_annotation(annotation_id)
-    if not annotation or str(annotation.app_id) != str(app_id):
+    annotation = service.get_annotation(app_id, annotation_id)
+    if not annotation:
         raise BusinessException(ANNOTATION_NOT_FOUND_MSG, BizCode.NOT_FOUND)
+
+    setting = _require_v1_annotation_enabled(service, app_id)
 
     embedding = None
     if payload.question and setting.model_config_id:
@@ -592,11 +770,14 @@ def v1_update_annotation(
         )
 
     annotation = service.update_annotation(
+        app_id=app_id,
         annotation_id=annotation_id,
         question=payload.question,
         answer=payload.answer,
         embedding=embedding,
     )
+    if not annotation:
+        raise BusinessException(ANNOTATION_NOT_FOUND_MSG, BizCode.NOT_FOUND)
     return success(data=Annotation.model_validate(annotation), msg="更新标注成功")
 
 
@@ -610,11 +791,12 @@ def v1_delete_annotation(
     app_id = _resolve_v1_app(request, db, principal)
 
     service = AnnotationService(db)
-    annotation = service.get_annotation(annotation_id)
-    if not annotation or str(annotation.app_id) != str(app_id):
+    annotation = service.get_annotation(app_id, annotation_id)
+    if not annotation:
         raise BusinessException(ANNOTATION_NOT_FOUND_MSG, BizCode.NOT_FOUND)
 
-    service.delete_annotation(annotation_id)
+    if not service.delete_annotation(app_id, annotation_id):
+        raise BusinessException(ANNOTATION_NOT_FOUND_MSG, BizCode.NOT_FOUND)
     return success(msg="标注删除成功")
 
 

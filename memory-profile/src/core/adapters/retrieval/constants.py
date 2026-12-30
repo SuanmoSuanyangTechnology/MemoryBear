@@ -36,6 +36,8 @@ DEFAULT_INCLUDES: tuple[str, ...] = (
 USER_ENTITY_TYPE = USER_PROFILE_ENTITY_TYPE
 #: Sentry application excluded from the RECENT conversation lookup.
 EXCLUDED_APP_ID = "00000000-0000-0000-0000-000000000001"
+#: Most recent messages returned by the RECENT conversation lookup.
+RECENT_HISTORY_MESSAGE_LIMIT = 6
 
 # ── Ontology predicates offered to the relation agent ────────────────────────
 # Host ``TripletPredicate.to_dict()`` order and wording are part of the prompt.

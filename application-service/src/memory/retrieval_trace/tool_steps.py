@@ -35,6 +35,10 @@ TEXT_STEP_TYPE = "text"
 # tool calls — the supervisor narrates, dispatches an agent, narrates again — so
 # the timeline must be able to place the agent card between two paragraphs.
 AGENT_STEP_TYPE = "agent"
+# Deep-thinking segments. Reasoning is an ordinary step in the same ordered
+# timeline: a turn can think, narrate, think again after a tool call, so each
+# reasoning run occupies its own slot instead of merging into one block.
+REASONING_STEP_TYPE = "reasoning"
 
 # Steps whose name matches are dropped from the ordered timeline. Empty today:
 # the long-term-memory tool used to sit here because ``memory_retrieval`` was its
@@ -82,6 +86,11 @@ class ToolStepCollector:
         # is still stored exactly once, in the message ``content``.
         self._text_content: dict[int, str] = {}
         self._open_text_seq: int | None = None
+        # Reasoning segments, in seq order (same shape as text: only length is
+        # persisted; the text lives in meta_data.reasoning_content and is sliced
+        # back in by hydrate_text_steps).
+        self._reasoning: list[dict[str, Any]] = []
+        self._open_reasoning_seq: int | None = None
         self._seq = 0
         self._truncated = False
 
@@ -115,6 +124,7 @@ class ToolStepCollector:
         # A tool call ends the paragraph before it, so the chunks after it open a
         # new text segment.
         self._open_text_seq = None
+        self._open_reasoning_seq = None
 
         existing = self._steps.get(key)
         if existing is not None:
@@ -186,6 +196,9 @@ class ToolStepCollector:
         if not chunk:
             return None
 
+        # Text ends any open reasoning run: the next reasoning chunk is a new step.
+        self._open_reasoning_seq = None
+
         if self._open_text_seq is not None and self._text:
             last = self._text[-1]
             if last["seq"] == self._open_text_seq:
@@ -201,6 +214,34 @@ class ToolStepCollector:
         )
         self._text_content[self._seq] = chunk
         self._open_text_seq = self._seq
+        return self._seq
+
+    def reasoning(self, chunk: str) -> int | None:
+        """Record one reasoning chunk; return the seq of the segment it joined.
+
+        Same segmentation rule as :meth:`text`: consecutive chunks share one
+        segment, and a text segment, tool call or agent dispatch closes it so
+        the next reasoning run takes a fresh seq and lands at its own place in
+        the timeline.
+        """
+        if not chunk:
+            return None
+
+        # Reasoning interrupts an open body paragraph: text after it opens a new
+        # segment instead of appending across the thinking block.
+        self._open_text_seq = None
+
+        if self._open_reasoning_seq is not None and self._reasoning:
+            last = self._reasoning[-1]
+            if last["seq"] == self._open_reasoning_seq:
+                last["length"] = int(last["length"]) + _utf16_len(chunk)
+                return self._open_reasoning_seq
+
+        self._seq += 1
+        self._reasoning.append(
+            {"seq": self._seq, "type": REASONING_STEP_TYPE, "length": _utf16_len(chunk)}
+        )
+        self._open_reasoning_seq = self._seq
         return self._seq
 
     def reconcile(self, node_executions: list[dict[str, Any]] | None) -> None:
@@ -279,9 +320,11 @@ class ToolStepCollector:
             for step in self._steps.values()
             if step.get("status") in {"completed", "failed"}
         ]
-        if not steps:
+        if not steps and not self._reasoning:
             return None
-        # Text segments are snapshots already; merge and restore arrival order.
+        # Text and reasoning segments are snapshots already; merge and restore
+        # arrival order.
+        steps.extend(dict(step) for step in self._reasoning)
         steps.extend(dict(step) for step in self._text)
         steps.sort(key=lambda step: step["seq"])
         payload: dict[str, Any] = {"schema_version": 1, "steps": steps}
@@ -355,6 +398,24 @@ def apply_text_event(
     return payload
 
 
+def apply_reasoning_event(
+    collector: ToolStepCollector,
+    data: dict[str, Any] | None,
+) -> dict[str, Any]:
+    """Feed one ``reasoning`` payload into the collector, return it with ``seq``.
+
+    Mirrors :func:`apply_text_event`: empty content passes through untouched and
+    a collector failure never drops the reasoning chunk.
+    """
+    payload = dict(data or {})
+    content = payload.get("content")
+    if isinstance(content, str) and content:
+        seq = collector.reasoning(content)
+        if seq is not None:
+            payload["seq"] = seq
+    return payload
+
+
 def apply_agent_event(
     collector: ToolStepCollector,
     event_name: str,
@@ -417,11 +478,13 @@ def utf16_slice(text: str, start: int, end: int) -> str:
 def hydrate_text_steps(
     payload: dict[str, Any] | None,
     content: str | None,
+    reasoning_content: str | None = None,
 ) -> dict[str, Any] | None:
-    """Return a copy of ``payload`` whose text steps carry their own text.
+    """Return a copy of ``payload`` whose text/reasoning steps carry their text.
 
     Storage keeps only ``length`` per text segment: the body lives in the message
-    ``content`` and the consumer slices it. A read API that already holds both
+    ``content`` and the consumer slices it. Reasoning segments work the same way
+    against ``meta_data.reasoning_content``. A read API that already holds both
     halves can hand out the sliced text instead, so the consumer renders
     ``step["content"]`` and never touches offsets. ``length`` is kept — it is
     what places any text trailing the last segment.
@@ -438,22 +501,42 @@ def hydrate_text_steps(
         for step in steps
         if isinstance(step, dict) and step.get("type") == TEXT_STEP_TYPE
     )
-    if total <= 0 or total > _utf16_len(content):
+    reasoning_total = sum(
+        int(step.get("length") or 0)
+        for step in steps
+        if isinstance(step, dict) and step.get("type") == REASONING_STEP_TYPE
+    )
+    if total > _utf16_len(content) or (total <= 0 and reasoning_total <= 0):
+        return payload
+    if reasoning_total > 0 and (
+        not isinstance(reasoning_content, str)
+        or reasoning_total > _utf16_len(reasoning_content)
+    ):
         return payload
     hydrated: list[Any] = []
     cursor = 0
+    reasoning_cursor = 0
     for step in steps:
-        if not isinstance(step, dict) or step.get("type") != TEXT_STEP_TYPE:
-            hydrated.append(dict(step) if isinstance(step, dict) else step)
+        if not isinstance(step, dict):
+            hydrated.append(step)
+            continue
+        step_type = step.get("type")
+        if step_type not in (TEXT_STEP_TYPE, REASONING_STEP_TYPE):
+            hydrated.append(dict(step))
             continue
         length = int(step.get("length") or 0)
+        source = content if step_type == TEXT_STEP_TYPE else (reasoning_content or "")
+        start = cursor if step_type == TEXT_STEP_TYPE else reasoning_cursor
         try:
-            text = utf16_slice(content, cursor, cursor + length)
+            text = utf16_slice(source, start, start + length)
         except UnicodeDecodeError:
             # A segment boundary fell inside a surrogate pair: the recording and
-            # the body disagree, so leave the payload alone.
+            # the source disagree, so leave the payload alone.
             return payload
-        cursor += length
+        if step_type == TEXT_STEP_TYPE:
+            cursor += length
+        else:
+            reasoning_cursor += length
         hydrated.append({**step, "content": text})
     return {**payload, "steps": hydrated}
 
@@ -470,4 +553,9 @@ def hydrate_message_meta(
     """
     if not isinstance(meta, dict) or meta.get("timeline") is None:
         return meta
-    return {**meta, "timeline": hydrate_text_steps(meta.get("timeline"), content)}
+    return {
+        **meta,
+        "timeline": hydrate_text_steps(
+            meta.get("timeline"), content, meta.get("reasoning_content")
+        ),
+    }

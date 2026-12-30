@@ -11,6 +11,8 @@ from uuid import UUID
 from pydantic import Field, SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings, PydanticBaseSettingsSource, SettingsConfigDict
 
+from .worker_defaults import WORKER_HEALTH_STATE_FILE
+
 DEFAULT_FAQ_IMPORT_PENDING_TIMEOUT_SECONDS = 30 * 60
 
 
@@ -37,20 +39,62 @@ class KnowledgeSettings(BaseSettings):
         default_factory=frozenset, validation_alias="KB_WIKI_BATCH_KBS",
     )
     kb_wiki_batch_size: int = Field(default=8, ge=1, le=32, validation_alias="KB_WIKI_BATCH_SIZE")
+    kb_wiki_batch_max_chunks: int = Field(
+        default=4096, ge=1, validation_alias="KB_WIKI_BATCH_MAX_CHUNKS"
+    )
     kb_wiki_batch_max_workers_per_kb: int = Field(
-        default=4, ge=1, le=32, validation_alias="KB_WIKI_BATCH_MAX_WORKERS_PER_KB",
+        default=2, ge=1, le=32, validation_alias="KB_WIKI_BATCH_MAX_WORKERS_PER_KB",
     )
-    kb_wiki_batch_delay_seconds: int = Field(
-        default=30, ge=0, le=60, validation_alias="KB_WIKI_BATCH_DELAY_SECONDS",
+    kb_wiki_recovery_enabled: bool = Field(
+        default=True, validation_alias="KB_WIKI_RECOVERY_ENABLED"
     )
-    kb_wiki_batch_followup_seconds: int = Field(
-        default=5, ge=0, le=60, validation_alias="KB_WIKI_BATCH_FOLLOWUP_SECONDS",
+    kb_wiki_recovery_mode: Literal["off", "observe", "active"] = Field(
+        default="observe", validation_alias="KB_WIKI_RECOVERY_MODE"
     )
+    kb_wiki_recovery_kbs: frozenset[UUID | Literal["*"]] = Field(
+        default=frozenset({"*"}), validation_alias="KB_WIKI_RECOVERY_KBS",
+    )
+    kb_wiki_map_soft_seconds: int = Field(
+        default=2400, ge=1, validation_alias="KB_WIKI_MAP_SOFT_SECONDS"
+    )
+    kb_wiki_map_hard_seconds: int = Field(
+        default=3000, ge=2, validation_alias="KB_WIKI_MAP_HARD_SECONDS"
+    )
+    kb_wiki_map_ack_seconds: int = Field(
+        default=3600, ge=3, validation_alias="KB_WIKI_MAP_ACK_SECONDS"
+    )
+
+    @property
+    def wiki_map_hard_limit(self) -> int:
+        return min(self.kb_task_time_limit_seconds, self.kb_wiki_map_hard_seconds)
+
+    @property
+    def wiki_map_soft_limit(self) -> int:
+        return min(
+            self.kb_task_soft_time_limit_seconds, self.kb_wiki_map_soft_seconds,
+            self.wiki_map_hard_limit - 1,
+        )
+
+    @property
+    def wiki_scan_kbs(self) -> frozenset[UUID | Literal["*"]]:
+        if not self.kb_wiki_recovery_enabled or self.kb_wiki_recovery_mode == "off":
+            return frozenset()
+        batch, selected = self.kb_wiki_batch_kbs, self.kb_wiki_recovery_kbs
+        if "*" in batch:
+            return selected
+        return batch if "*" in selected else batch & selected
+
+    def wiki_recovery_enabled(self, kb_id: UUID | str) -> bool:
+        selected = self.wiki_scan_kbs
+        return self.kb_wiki_recovery_mode == "active" and (
+            "*" in selected or UUID(str(kb_id)) in selected
+        )
+
     kb_wiki_cas_retries: int = Field(default=1, ge=0, le=8, validation_alias="KB_WIKI_CAS_RETRIES")
     kb_wiki_page_seconds: int = Field(default=300, ge=1, validation_alias="KB_WIKI_PAGE_SECONDS")
     kb_wiki_compact_calls: int = Field(default=12, ge=0, validation_alias="KB_WIKI_COMPACT_CALLS")
 
-    @field_validator("kb_wiki_batch_kbs", mode="before")
+    @field_validator("kb_wiki_batch_kbs", "kb_wiki_recovery_kbs", mode="before")
     @classmethod
     def _parse_batch_kbs(cls, value):
         if isinstance(value, str):
@@ -165,6 +209,23 @@ class KnowledgeSettings(BaseSettings):
         ge=0,
         validation_alias="ELASTICSEARCH_MAX_RETRIES",
     )
+    elasticsearch_vector_search_mode: Literal["script_score", "knn"] = Field(
+        default="script_score", validation_alias="ELASTICSEARCH_VECTOR_SEARCH_MODE",
+    )
+    elasticsearch_knn_num_candidates: int | None = Field(
+        default=None, ge=1, le=10_000, validation_alias="ELASTICSEARCH_KNN_NUM_CANDIDATES",
+    )
+
+    @field_validator("elasticsearch_vector_search_mode", mode="before")
+    @classmethod
+    def normalize_search_mode(cls, value: str) -> str:
+        return value.strip().lower() or "script_score"
+
+    @field_validator("elasticsearch_knn_num_candidates", mode="before")
+    @classmethod
+    def empty_candidates_as_default(cls, value: object) -> object:
+        return None if isinstance(value, str) and not value.strip() else value
+
     storage_type: Literal["local", "oss", "s3", "minio"] = Field(
         default="local",
         validation_alias="STORAGE_TYPE",
@@ -386,6 +447,7 @@ class KnowledgeSettings(BaseSettings):
         "wiki_map_worker",
         "wiki_reduce_worker",
         "faq_worker",
+        "chunk_indexer",
     ] = Field(default="api", validation_alias="KB_PROCESS_ROLE")
     kb_log_level: str = Field(default="INFO", validation_alias="KB_LOG_LEVEL")
     kb_log_format: str = Field(default="text", validation_alias="KB_LOG_FORMAT")
@@ -497,7 +559,7 @@ class KnowledgeSettings(BaseSettings):
         validation_alias="KB_HEALTH_PROBE_TIMEOUT_SECONDS",
     )
     kb_worker_health_state_file: Path = Field(
-        default=Path("/tmp/mem-knowledge-worker-health.json"),
+        default=WORKER_HEALTH_STATE_FILE,
         validation_alias="KB_WORKER_HEALTH_STATE_FILE",
     )
     kb_worker_prefetch_multiplier: int = Field(
@@ -578,6 +640,29 @@ class KnowledgeSettings(BaseSettings):
         ge=1,
         validation_alias="MAX_FILE_SIZE",
     )
+    kb_chunk_pg_write_batch_size: int = Field(
+        default=100, ge=1, validation_alias="KB_CHUNK_PG_WRITE_BATCH_SIZE"
+    )
+    kb_chunk_es_fetch_size: int = Field(
+        default=10, ge=1, validation_alias="KB_CHUNK_ES_FETCH_SIZE"
+    )
+    kb_chunk_es_scan_interval_seconds: float = Field(
+        default=1, gt=0, validation_alias="KB_CHUNK_ES_SCAN_INTERVAL_SECONDS"
+    )
+    kb_chunk_es_lease_seconds: int = Field(
+        default=120, ge=2, validation_alias="KB_CHUNK_ES_LEASE_SECONDS"
+    )
+    kb_chunk_es_lease_renew_interval_seconds: float = Field(
+        default=30, gt=0, validation_alias="KB_CHUNK_ES_LEASE_RENEW_INTERVAL_SECONDS"
+    )
+    kb_chunk_es_max_attempts: int = Field(
+        default=3, ge=1, validation_alias="KB_CHUNK_ES_MAX_ATTEMPTS"
+    )
+    kb_chunk_legacy_wait_seconds: float = Field(
+        default=30, gt=0, validation_alias="KB_CHUNK_LEGACY_WAIT_SECONDS"
+    )
+    kb_chunk_read_from_es: bool = Field(default=False, validation_alias="KB_CHUNK_READ_FROM_ES")
+
     max_chunk_batch_size: int = Field(
         default=8,
         ge=1,
@@ -639,6 +724,8 @@ class KnowledgeSettings(BaseSettings):
                 "KB_TASK_SOFT_TIME_LIMIT_SECONDS must be less than "
                 "KB_TASK_TIME_LIMIT_SECONDS"
             )
+        if self.wiki_map_hard_limit >= self.kb_wiki_map_ack_seconds:
+            raise ValueError("Wiki Map hard limit must be below its broker ACK timeout")
         if not self.kb_worker_health_state_file.is_absolute():
             raise ValueError("KB_WORKER_HEALTH_STATE_FILE must be absolute")
         return self
@@ -755,6 +842,7 @@ class KnowledgeSettings(BaseSettings):
             "service": self.service_name,
             "deployment_mode": self.deployment_mode,
             "process_role": self.kb_process_role,
+            "chunk_read_source": "es" if self.kb_chunk_read_from_es else "pg",
             "host": self.kb_host,
             "port": self.kb_port,
             "grpc_server_enabled": self.grpc_server_enabled,

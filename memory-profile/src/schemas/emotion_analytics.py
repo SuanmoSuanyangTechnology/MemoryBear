@@ -20,6 +20,29 @@ class EmotionTagsData(BaseModel):
     time_range: dict[str, str] | None
 
 
+class AdminEmotionTagChild(BaseModel):
+    emotion_type: str
+    display_name: str
+    count: int
+    percentage: float
+
+
+class AdminEmotionTag(BaseModel):
+    emotion_type: str
+    display_name: str
+    count: int
+    percentage: float
+    children: list[AdminEmotionTagChild]
+
+
+class AdminEmotionTagsData(BaseModel):
+    """Management distribution: primaries with their leaves (Appendix D.1)."""
+
+    tags: list[AdminEmotionTag]
+    total_count: int
+    time_range: dict[str, str] | None
+
+
 class EmotionKeyword(BaseModel):
     keyword: str
     frequency: int

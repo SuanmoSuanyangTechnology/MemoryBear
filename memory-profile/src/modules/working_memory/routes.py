@@ -1,15 +1,11 @@
 """Internal routes for working-memory read endpoints (T01–T04).
 
-The API-key face published only ``conversations``/``messages``/``source_messages``
-(the monolith's ``memory_working_api_controller``), so exactly those three are
-registered with ``@external_api``; ``sources`` and ``detail`` stay JWT-only. The
-monolith's
-``memory_profile_proxy`` forwards to these paths when
-``ENABLE_MEMORY_PROFILE`` is true at API startup.
+All five routes are available through the gateway's API-key allowlist and
+tracked with ``@external_api``.
 
 Response ``msg`` strings stay hardcoded on purpose: the monolith returns the
 same literals regardless of request language, so these endpoints do not
-consume the i18n middleware. The detail route is JWT-only and may await a jobs summary.
+consume the i18n middleware. The detail route may await a jobs summary.
 """
 
 from __future__ import annotations
@@ -25,6 +21,7 @@ from src.common.responses import ApiResponse
 from src.middleware.auth import MemoryPrincipal
 from src.middleware.identity import require_memory_context
 from src.modules.working_memory.handler import WorkingMemoryHandler
+from src.permission_runtime import require_tenant_menu
 from src.schemas.working_memory import (
     ConversationDetailData,
     ConversationsData,
@@ -35,6 +32,9 @@ from src.schemas.working_memory import (
 
 router = APIRouter(tags=["Working Memory"])
 Context = Annotated[MemoryPrincipal, Depends(require_memory_context)]
+_USER_MEMORY = Depends(
+    require_tenant_menu("business.user_memory", resource_guard="current_workspace")
+)
 
 
 def _handler(request: Request) -> WorkingMemoryHandler:
@@ -44,7 +44,9 @@ def _handler(request: Request) -> WorkingMemoryHandler:
 @router.get(
     "/memory/work/{end_user_id}/detail",
     response_model=ApiResponse[ConversationDetailData],
+    dependencies=[_USER_MEMORY],
 )
+@external_api
 async def get_detail(
     request: Request,
     context: Context,
@@ -57,6 +59,7 @@ async def get_detail(
 @router.get(
     "/memory/work/{end_user_id}/conversations",
     response_model=ApiResponse[ConversationsData],
+    dependencies=[_USER_MEMORY],
 )
 @external_api
 async def get_conversations(
@@ -72,6 +75,7 @@ async def get_conversations(
 @router.get(
     "/memory/work/{end_user_id}/messages",
     response_model=ApiResponse[MessagesData],
+    dependencies=[_USER_MEMORY],
 )
 @external_api
 async def get_messages(
@@ -99,18 +103,21 @@ async def get_messages(
 @router.get(
     "/memory/work/{end_user_id}/sources",
     response_model=ApiResponse[list[SourceStatItem]],
+    dependencies=[_USER_MEMORY],
 )
+@external_api
 async def get_sources(
     request: Request,
     context: Context,
     end_user_id: uuid.UUID,
-) -> ApiResponse[list[SourceStatItem]]:
+) -> ApiResponse[list[SourceStatItem]] | JSONResponse:
     return await _handler(request).get_sources(context, str(end_user_id))
 
 
 @router.get(
     "/memory/work/{end_user_id}/source_messages",
     response_model=ApiResponse[SourceMessagesData],
+    dependencies=[_USER_MEMORY],
 )
 @external_api
 async def get_source_messages(

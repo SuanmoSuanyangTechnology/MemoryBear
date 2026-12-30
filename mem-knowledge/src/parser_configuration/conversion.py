@@ -448,6 +448,14 @@ def from_api(nested: Mapping[str, Any], current: Configuration) -> Configuration
     prefix = "defaults." if current.scope == Scope.KNOWLEDGE else ""
     chunk_path = prefix + "chunking."
     custom_paths = {chunk_path + leaf for leaf in ("max_tokens", "overlap_tokens", "delimiters")}
+    if (
+        current.scope == Scope.KNOWLEDGE
+        and current.chunk_method is None
+        and chunk_path + "method" in submitted
+        and values["auto_questions"] is None
+    ):
+        # 旧库可能两个字段都为空；首次指定分块方式时沿用未启用自动提问的语义。
+        values["auto_questions"] = 0
     if values["chunk_method"] == "default":
         if any(
             path in custom_paths or path.startswith(chunk_path + "parent.") for path in submitted

@@ -12,13 +12,14 @@ import clsx from 'clsx';
 
 import RbCard from '@/components/RbCard/Card';
 import { getMemoryEmotionConfig, updateMemoryEmotionConfig } from '@/api/memory'
-import type { ConfigForm } from './types'
+import type { ConfigForm, ConfigUpdateData } from './types'
 import SwitchFormItem from '@/components/FormItem/SwitchFormItem'
 import LabelWrapper from '@/components/FormItem/LabelWrapper'
 import DescWrapper from '@/components/FormItem/DescWrapper'
 import RbSlider from '@/components/RbSlider';
 import RbAlert from '@/components/RbAlert';
 import { useI18n } from '@/store/locale'
+import { usePermission } from '@/hooks/usePermission'
 import { getListLogoUrl } from '@/views/ModelManagement/utils';
 
 /**
@@ -55,13 +56,38 @@ const configList = [
 ]
 
 /**
+ * Default values for fields that may be missing from older read responses
+ */
+const defaultEmotionConfig = {
+  emotion_enabled: false,
+  emotion_extract_keywords: true,
+  emotion_min_intensity: 0.01,
+  emotion_enable_subject: true,
+}
+
+/**
+ * Normalize emotion configuration so every form field has a stable initial value
+ */
+const normalizeEmotionConfig = (data: Partial<ConfigForm>): ConfigForm => ({
+  ...(data as ConfigForm),
+  config_id: data.config_id ?? '',
+  emotion_enabled: data.emotion_enabled ?? defaultEmotionConfig.emotion_enabled,
+  emotion_model_id: data.emotion_model_id ?? '',
+  emotion_extract_keywords: data.emotion_extract_keywords ?? defaultEmotionConfig.emotion_extract_keywords,
+  emotion_min_intensity: data.emotion_min_intensity ?? defaultEmotionConfig.emotion_min_intensity,
+  emotion_enable_subject: data.emotion_enable_subject ?? defaultEmotionConfig.emotion_enable_subject,
+  is_default: data.is_default ?? false,
+})
+
+/**
  * Emotion engine configuration component
  */
 const EmotionEngine: React.FC = () => {
   const { t } = useTranslation();
+  const { hasAction } = usePermission();
   const { id } = useParams();
   const navigate = useNavigate();
-  const [configData, setConfigData] = useState<ConfigForm>({} as ConfigForm);
+  const [configData, setConfigData] = useState<ConfigForm>(() => normalizeEmotionConfig({}));
   const [form] = Form.useForm<ConfigForm>();
   const { message: messageApi } = App.useApp();
   const [loading, setLoading] = useState(false)
@@ -82,18 +108,18 @@ const EmotionEngine: React.FC = () => {
     getMemoryEmotionConfig(id)
       .then((res) => {
         const response = res as ConfigForm
-        const initialValues = {
+        const initialValues = normalizeEmotionConfig({
           ...response,
-          emotion_min_intensity: response.emotion_min_intensity ?? 0.01,
-        }
+          emotion_min_intensity: response.emotion_min_intensity ?? defaultEmotionConfig.emotion_min_intensity,
+        })
         setConfigData(initialValues);
-        setIsDefault(response.is_default)
+        setIsDefault(response.is_default || !hasAction('business.memory:update_config'))
         form.setFieldsValue(initialValues);
       })
       .catch(() => {
         console.error('Failed to load data');
       })
-  }, [form, id])
+  }, [form, id, hasAction])
 
   useEffect(() => {
     getConfigData()
@@ -123,14 +149,21 @@ const EmotionEngine: React.FC = () => {
     if (!id) {
       return
     }
+    const current = normalizeEmotionConfig({ ...configData, ...(values || {}) })
+    const payload: ConfigUpdateData = {
+      config_id: id,
+      emotion_enabled: Boolean(current.emotion_enabled),
+      emotion_model_id: current.emotion_model_id,
+      emotion_extract_keywords: Boolean(current.emotion_extract_keywords),
+      emotion_min_intensity: Number(current.emotion_min_intensity),
+      emotion_enable_subject: Boolean(current.emotion_enable_subject),
+    }
     setLoading(true)
-    updateMemoryEmotionConfig({
-      ...values,
-      config_id: id
-    })
+    updateMemoryEmotionConfig(payload)
       .then(() => {
         messageApi.success(t('common.saveSuccess'))
-        setConfigData({...(values || {})})
+        setConfigData(current)
+        form.setFieldsValue(current)
       })
       .finally(() => {
         setLoading(false)
@@ -156,9 +189,10 @@ const EmotionEngine: React.FC = () => {
             layout="vertical"
             disabled={isDefault}
             initialValues={{
-              offset: 0,
-              lambda_time: 0.03,
-              lambda_mem: 0.03,
+              emotion_enabled: defaultEmotionConfig.emotion_enabled,
+              emotion_extract_keywords: defaultEmotionConfig.emotion_extract_keywords,
+              emotion_min_intensity: defaultEmotionConfig.emotion_min_intensity,
+              emotion_enable_subject: defaultEmotionConfig.emotion_enable_subject,
             }}
           >
             <Flex vertical gap={12}>

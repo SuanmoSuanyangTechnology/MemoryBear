@@ -80,7 +80,7 @@ const ChatVariableConfigModal = forwardRef<ChatVariableConfigModalRef, VariableE
     >
       <Form
         form={form}
-        layout="horizontal"
+        layout="vertical"
         scrollToFirstError={{ behavior: 'instant', block: 'end', focus: true }}
       >
         <Form.List name="variables">

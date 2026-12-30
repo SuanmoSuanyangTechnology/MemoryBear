@@ -1,0 +1,1 @@
+"""RAG write path: one message -> one ES document."""

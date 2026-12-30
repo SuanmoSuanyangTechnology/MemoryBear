@@ -9,13 +9,15 @@ Layer 2 反思引擎第 4 阶段：
 2. 结构：只调用 extract_user_metadata_coding_v1.jinja2，不再生成旧 8 字段；
 3. 短会话：数据库读写使用独立短会话，LLM 调用期间不持有 DB 连接；
 4. 门控与分片：碎片数 >= min_fragments（默认 5）才触发；碎片按 description 中的存储顺序分片，
-   每个分片以上一分片的结果作为 existing_metadata 输入。
+   每个分片结束后去重合并，结果作为下一分片的 existing_metadata 输入。
 """
 
 import json
 import logging
 import uuid
 from typing import Any, Dict, List, Optional, Tuple
+
+from memory_contracts.metadata import merge_metadata_entries
 
 from app.core.memory.models.metadata_models import (
     MetadataExtractionResponse,
@@ -43,23 +45,37 @@ logger = logging.getLogger(__name__)
 # 默认每 10 条碎片形成一个分片
 METADATA_CHUNK_SIZE: int = 10
 
+# None 表示社区版没有本体插件；空集合表示企业版查询成功但没有自定义字段。
+OntologySnapshot = frozenset[tuple[str, int, str]]
+
+
+class _OntologyDefinitionChanged(Exception):
+    """本轮模型使用的本体字段定义已经变化，必须重新提取。"""
+
 
 # ── 1. 数据库短会话辅助函数 ──
 
-def _fetch_special_domains(db: Any, end_user_id: str) -> Tuple[Dict[str, Any], Dict[str, str]]:
+def _fetch_special_domains(
+    db: Any, end_user_id: str, *, lock_for_write: bool = False,
+) -> Tuple[Dict[str, Any], Dict[str, str], OntologySnapshot | None]:
     """联查用户使用过的全部 App 所绑定的特殊场景及字段，组装 special_domains。
 
     - 以 scene_name 作为场景键（special_domains / domain_specific_info 的键），多个 App 绑定同一场景只组装一次；
     - 场景内按 field_key 去重。
-    调用方负责异常处理（rollback 并按无特殊场景处理）。
+    本体查询失败时禁止写入，避免把查询失败误认为没有自定义字段。
     本体表的查询由企业版插件承接；未注册插件时返回空配置。
     """
     special_domains: Dict[str, Any] = {}
     name_to_id_map: Dict[str, str] = {}
     plugin = get_plugin("memory.ontology_query")
     if plugin is None:
-        return special_domains, name_to_id_map
-    rows = plugin.get_profile_fields_for_user(db, end_user_id)
+        return special_domains, name_to_id_map, None
+    rows = plugin.get_profile_fields_for_user(db, end_user_id, lock_for_write=lock_for_write)
+    # 场景 revision 随正常字段写入推进，字段 ID 集合另可识别新增、删除和同名重建。
+    snapshot = frozenset(
+        (str(r.scene_type_id), r.scene_revision, str(r.field_id))
+        for r in rows
+    )
 
     # 场景名在租户内唯一 (UniqueConstraint(tenant_id, scene_name))，同一场景只组装一次
     for r in rows:
@@ -84,19 +100,19 @@ def _fetch_special_domains(db: Any, end_user_id: str) -> Tuple[Dict[str, Any], D
                 "exclude_examples": exc_ex,
             })
 
-    return special_domains, name_to_id_map
+    return special_domains, name_to_id_map, snapshot
 
 
 def _fetch_user_context_pg(
     end_user_id: str, baseline: MetadataBaseline,
-) -> Tuple[Dict[str, Any], Dict[str, Any], Dict[str, str]]:
+) -> Tuple[Dict[str, Any], Dict[str, Any], Dict[str, str], OntologySnapshot | None]:
     """独立短会话：读取已有元数据并动态加载关联应用的特殊领域 Schema。
 
     已声明场景的存储 ID 转为本轮 Schema 中的名称，供模型增量更新；
     未声明场景保留原键，继续交给 frozen_ds 保护。
 
     Returns:
-        (existing_new_meta, fields_schema, name_to_id_map)
+        (existing_new_meta, fields_schema, name_to_id_map, ontology_snapshot)
     """
     from app.db import get_db_context
 
@@ -124,19 +140,8 @@ def _fetch_user_context_pg(
                     key: list(values) for key, values in ds.items() if isinstance(values, list)
                 }
 
-        # 2. 通过企业版插件加载特殊场景；社区版未注册插件时返回空配置。
-        try:
-            special_domains, name_to_id_map = _fetch_special_domains(db, end_user_id)
-        except Exception as e:
-            # 查询失败：回滚后按无特殊场景处理，只提取默认字段
-            logger.warning(
-                f"[Metadata] 特殊场景联查异常，按无特殊场景处理 end_user_id={end_user_id}: {e}"
-            )
-            try:
-                db.rollback()
-            except Exception:
-                pass
-            special_domains = {}
+        # 通过原有插件加载特殊场景及规则快照；失败交给现有反思重试机制。
+        special_domains, name_to_id_map, ontology_snapshot = _fetch_special_domains(db, end_user_id)
 
     # 使用与本轮 Schema 相同的映射快照，避免另查名称导致改名期间不一致。
     id_to_name_map = {scene_id: name for name, scene_id in name_to_id_map.items()}
@@ -145,7 +150,7 @@ def _fetch_user_context_pg(
     )
 
     fields_schema = {"special_domains": special_domains}
-    return existing_meta_model, fields_schema, name_to_id_map
+    return existing_meta_model, fields_schema, name_to_id_map, ontology_snapshot
 
 
 def _build_metadata_write_payload(model_metadata: Dict[str, Any]) -> Dict[str, Any]:
@@ -161,11 +166,14 @@ def _build_metadata_write_payload(model_metadata: Dict[str, Any]) -> Dict[str, A
 def _save_metadata_to_pg(
     end_user_id: str, model_metadata: Dict[str, Any], name_to_id_map: Dict[str, str],
     baseline: MetadataBaseline,
+    ontology_snapshot: OntologySnapshot | None,
 ) -> bool:
     """按模型调用前的基线路由 + CAS；老用户未补迁时绝不写新列。"""
     from app.db import get_db_context
     from sqlalchemy import text
 
+    # NOTE：为保证反思任务与字段数据回填任务的并发一致性，写回 PG 前加锁复核本体字段版本快照，
+    # 并沿用画像 CAS 校验，避免基于旧字段定义的反思结果覆盖新回填数据。
     new_keys = _build_metadata_write_payload(model_metadata)
     if new_keys:
         new_keys["domain_specific_info"] = normalize_domain_ids(
@@ -183,6 +191,16 @@ def _save_metadata_to_pg(
         if not ensure_write_lock():
             return False
         with get_db_context() as db:
+            # 在当前 PG 写入事务中取得工作空间共享锁，重读场景 ID、revision 和字段 ID 集合。
+            # 共享锁直到本事务提交或回滚才释放，防止复核通过后字段定义又被修改。
+            _, _, current_snapshot = _fetch_special_domains(db, end_user_id, lock_for_write=True)
+            # 比较模型提取前的内存快照与当前快照，不一致则丢弃旧结果并退出事务，交由原有反思机制重试。
+            if current_snapshot != ontology_snapshot:
+                raise _OntologyDefinitionChanged()
+            # 等待 PG 锁和查询期间 Redis 用户画像写锁可能失效，执行实际写入前再次确认锁所有权。
+            if not ensure_write_lock():
+                return False
+            # 复用原有 CAS：仅当画像新旧两列仍与模型提取前基线一致，并且用户及空间有效时才更新。
             result = db.execute(text(f"""
                 UPDATE end_user_info AS info SET {assignment}, updated_at = NOW()
                 WHERE info.end_user_id = :end_user_id
@@ -198,8 +216,12 @@ def _save_metadata_to_pg(
                 "old": None if baseline.meta_data is None else json.dumps(baseline.meta_data),
                 "new": None if baseline.meta_data_new is None else json.dumps(baseline.meta_data_new),
             })
+            # 提交时释放本次 PG 事务锁；CAS 未命中时 rowcount 为 0，交由原有失败处理。
             db.commit()
             return bool(result.rowcount)
+    # status="error" 不写入画像，completion_of_layer2 判断为partial 随后重试
+    except _OntologyDefinitionChanged:
+        raise
     except Exception:
         logger.exception("[Metadata] 写入失败 end_user_id=%s column=%s", end_user_id, column)
         return False
@@ -342,7 +364,9 @@ async def extract_metadata_for_user(
 
     try:
         # ── Step 3. 独立短会话读 PG ──
-        existing_meta_model, fields_schema, name_to_id_map = _fetch_user_context_pg(end_user_id, baseline)
+        existing_meta_model, fields_schema, name_to_id_map, ontology_snapshot = _fetch_user_context_pg(
+            end_user_id, baseline
+        )
         active_domains = list(fields_schema.get("special_domains", {}).keys())
         logger.info(f"[Metadata] 加载已有元数据与特殊领域: special_domains={active_domains}")
 
@@ -403,6 +427,9 @@ async def extract_metadata_for_user(
                     for rec in trace_records[mark:]:
                         rec["chunk_index"] = chunk_idx
 
+            # 空操作也合并已有条目，供下一片提取或最终写入使用。
+            current_meta = merge_metadata_entries(current_meta)
+
             logger.info(
                 f"[Metadata] 分片 {chunk_idx + 1}/{len(chunks)} 处理完成 (碎片数: {len(chunk)}): "
                 f"新字段 operations={len(chunk_ops)} 条, "
@@ -414,7 +441,9 @@ async def extract_metadata_for_user(
 
         # 独立短会话写入路由列，旧 8 字段不再生成或更新
         current_state = _build_metadata_write_payload(current_meta)
-        saved = _save_metadata_to_pg(end_user_id, current_state, name_to_id_map, baseline)
+        saved = _save_metadata_to_pg(
+            end_user_id, current_state, name_to_id_map, baseline, ontology_snapshot
+        )
         if not saved:
             return {"status": "error", "extracted": 0, "failed": 1, "details": []}
 
@@ -456,6 +485,10 @@ async def extract_metadata_for_user(
             }
         return out
 
+    except _OntologyDefinitionChanged:
+        # 返回未完成，现有反思重试队列在本轮释放用户画像锁之后重新读取定义及画像基线。
+        logger.info("[Metadata] 本体字段定义已变化，丢弃本轮反思结果 end_user_id=%s", end_user_id)
+        return {"status": "error", "reason": "ontology_definition_changed", "extracted": 0, "failed": 1, "details": []}
     except ReflectionBusinessError as rbe:
         logger.error(
             f"[Metadata] 元数据提取失败 reason_code={rbe.reason_code.value} "

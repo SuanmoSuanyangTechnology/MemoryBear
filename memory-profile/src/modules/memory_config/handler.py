@@ -39,6 +39,7 @@ from src.middleware.auth import SOURCE_EXTERNAL, MemoryPrincipal
 from src.runtime import ProfileRuntime
 from src.schemas.memory_config import (
     ActiveConfigResult,
+    ConfidenceCalibrationData,
     ConfigCreateResult,
     ConfigSummaryData,
     ConfigUpdateResult,
@@ -53,12 +54,12 @@ from src.schemas.memory_config import (
     ReflectionMutationData,
     SceneCommunityConfigData,
     SceneConfigData,
-    SimpleSceneData,
     ValidateConfigResult,
     WorkspaceActiveConfigData,
 )
 from src.schemas.memory_config_requests import (
     CommunityPreviewBody,
+    ConfidenceCalibrationUpdate,
     ConfigCreateBody,
     ConfigUpdateBody,
     EmotionUpdateBody,
@@ -193,19 +194,30 @@ class MemoryConfigHandler:
             )
         return success(data)
 
-    async def list_simple_scenes(
-        self, principal: MemoryPrincipal, request: Request
-    ) -> ApiResponse[list[SimpleSceneData]] | JSONResponse:
+    async def read_confidence_calibration(
+        self, principal: MemoryPrincipal, config_id: UUID, request: Request
+    ) -> ApiResponse[ConfidenceCalibrationData] | JSONResponse:
         try:
-            data = await self.query.simple_scenes(principal.workspace_id)
-        except Exception:
-            logger.exception("list_simple_scenes failed")
+            data = await self.query.confidence_calibration(config_id, principal.workspace_id)
+        except ConfigNotFoundError:
             return error_response(
                 request,
                 200,
-                failure(BizCode.INTERNAL_ERROR, "查询失败", "场景查询失败，请稍后重试"),
+                failure(
+                    BizCode.MEMORY_CONFIG_NOT_FOUND,
+                    translate_request(request, "memory_config.error.not_found_or_denied"),
+                ),
             )
-        return success(data, "查询成功")
+        except (DBAPIError, DisconnectionError, PoolTimeoutError, OSError) as error:
+            return _retrieval_config_database_error(
+                request, error, "memory_config.error.query_failed"
+            )
+        except Exception:
+            logger.exception("read_config_confidence_calibration failed")
+            return server_error_response(
+                request, translate_request(request, "memory_config.error.query_failed")
+            )
+        return success(data, translate_request(request, "memory_config.success.query"))
 
     async def read_spatiotemporal_anchor(
         self, principal: MemoryPrincipal, config_id: UUID, request: Request
@@ -584,6 +596,31 @@ class MemoryConfigHandler:
             )
         return success(data)
 
+    async def update_confidence_calibration(
+        self, principal: MemoryPrincipal, body: ConfidenceCalibrationUpdate, request: Request
+    ) -> ApiResponse[ConfidenceCalibrationData] | JSONResponse:
+        try:
+            data = await self.mutation.update_confidence_calibration(body, principal.workspace_id)
+        except ConfigNotFoundError:
+            return error_response(
+                request,
+                200,
+                failure(
+                    BizCode.MEMORY_CONFIG_NOT_FOUND,
+                    translate_request(request, "memory_config.error.not_found_or_denied"),
+                ),
+            )
+        except (DBAPIError, DisconnectionError, PoolTimeoutError, OSError) as error:
+            return _retrieval_config_database_error(
+                request, error, "memory_config.error.update_failed"
+            )
+        except Exception:
+            logger.exception("update_config_confidence_calibration failed")
+            return server_error_response(
+                request, translate_request(request, "memory_config.error.update_failed")
+            )
+        return success(data, translate_request(request, "memory_config.success.update"))
+
     async def update_spatiotemporal_anchor(
         self, principal: MemoryPrincipal, body: SpatiotemporalAnchorUpdate, request: Request
     ) -> ApiResponse[SpatiotemporalAnchorData] | JSONResponse:
@@ -754,6 +791,15 @@ class MemoryConfigHandler:
     ) -> ApiResponse[ConfigUpdateResult] | JSONResponse:
         try:
             result = await self.mutation.update_extracted(body, principal.workspace_id)
+        except NoFieldsToUpdateError:
+            return error_response(
+                request,
+                200,
+                failure(
+                    BizCode.INVALID_PARAMETER,
+                    translate_request(request, "memory_config.error.no_fields_to_update"),
+                ),
+            )
         except InvalidConfigIdError as exc:
             if principal.source == SOURCE_EXTERNAL:
                 return error_response(

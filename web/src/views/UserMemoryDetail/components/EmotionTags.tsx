@@ -106,27 +106,11 @@ const EmotionTags: FC = () => {
       title={t('statementDetail.emotionTags')}
       headerType="borderless"
       headerClassName="rb:min-h-[46px]! rb:font-[MiSans-Bold] rb:font-bold"
-      bodyClassName="rb:p-0! rb:pt-4! rb:h-[calc(100%-46px)]!"
+      bodyClassName="rb:p-0! rb:py-4! rb:h-[calc(100%-46px)]!"
       className="rb:h-full!"
     >
       {data?.keywords && data?.keywords.length > 0
-        ? <Flex vertical>
-          <div ref={chartRef} className="rb:px-3 rb:min-h-53 rb:flex-1 rb:w-full" />
-          
-          <div className="rb:px-4 rb:pb-2.5 rb:shrink-0">
-            <Divider className="rb:my-2.5!" />
-            <Flex wrap gap={12} className="rb:px-1.5!">
-              {Object.keys(emotionStats).map((type) => {
-                return (
-                  <Flex key={type} align="center" gap={4}>
-                    <div className="rb:size-1 rb:rounded-full" style={{ backgroundColor: getEmotionColor(type) }}></div>
-                    <span className="rb:leading-5">{t(`statementDetail.${type || 'neutral'}`)}</span>
-                  </Flex>
-                )
-              })}
-            </Flex>
-          </div>
-        </Flex>
+        ? <div ref={chartRef} className="rb:px-3 rb:min-h-53 rb:h-full rb:w-full" />
         : <Empty size={88} className="rb:h-full! rb:mb-4" />
       }
     </RbCard>

@@ -25,14 +25,6 @@ from src.schemas.scene_memory_schema import (
     validate_scene_turn_range,
 )
 
-# ── Simple ontology scenes ────────────────────────────────────────────────────
-
-
-class SimpleSceneData(BaseModel):
-    scene_id: UUID
-    scene_name: str
-
-
 # ── Personality anchor ───────────────────────────────────────────────────────
 
 
@@ -47,6 +39,22 @@ class PersonalityAnchorData(BaseModel):
     personality_anchor_read_preferences: bool
     personality_anchor_sync_cycle: Literal["daily", "weekly", "manual"]
     personality_anchor_base_principles: str
+
+
+# ── Confidence calibration engine ─────────────────────────────────────────────
+
+
+class ConfidenceCalibrationData(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    config_id: UUID
+    is_default: bool
+    confidence_calibration_enabled: bool
+    confidence_auto_adjust_by_usage: bool
+    confidence_suspicious_threshold: int = Field(ge=0, le=100)
+    confidence_decay_half_life_days: int = Field(ge=1, le=365)
+    confidence_max_pending: int = Field(ge=10, le=2000)
+    confidence_pending_in_retrieval: bool
 
 
 # ── Extraction engine ────────────────────────────────────────────────────────
@@ -70,10 +78,6 @@ class ExtractedConfigData(BaseModel):
     include_dialogue_context: bool | None
     max_context: int | None
     pruning_enabled: bool | None
-    # read_config_extracted is not in the announced removal list. The field is
-    # retained for response compatibility without reading the retired ontology.
-    # 在v0.5.11实现这些契约变更和字段收缩。
-    pruning_scene: str | None
     pruning_threshold: float | None
     enable_self_reflexion: bool | None
     iteration_period: str | None
@@ -242,11 +246,6 @@ class ConfigSummaryData(BaseModel):
     end_user_id: str | None
     config_id_old: int | None
     apply_id: str | None
-    # read_all_config is not in the announced removal list. Preserve its legacy
-    # response keys while the service stops querying/writing retired ontology data.
-    # 在v0.5.11实现这些契约变更和字段收缩。
-    scene_id: str | None
-    scene_name: str | None
     is_system_default: bool | None
     llm_id: str | None
     embedding_id: str | None
@@ -260,7 +259,6 @@ class ConfigSummaryData(BaseModel):
     state: bool | None
     chunker_strategy: str | None
     pruning_enabled: bool | None
-    pruning_scene: str | None
     pruning_threshold: float | None
     enable_self_reflexion: bool | None
     iteration_period: str | None

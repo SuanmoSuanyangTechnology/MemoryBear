@@ -27,7 +27,7 @@ import { useMenu } from '@/store/menu';
  */
 export const useNavigationBreadcrumbs = (source: 'space' | 'manage' = 'manage') => {
   const location = useLocation();
-  const { allMenus, updateBreadcrumbs } = useMenu();
+  const { allMenus, updateBreadcrumbs, setCustomBreadcrumbs } = useMenu();
 
   useEffect(() => {
     const currentPath = location.pathname;
@@ -82,6 +82,9 @@ export const useNavigationBreadcrumbs = (source: 'space' | 'manage' = 'manage') 
 
     if (keyPath) {
       updateBreadcrumbs(keyPath, source);
+    } else {
+      /** Clear stale breadcrumbs (e.g. redirected to the no-permission page). */
+      setCustomBreadcrumbs([], source);
     }
-  }, [location.pathname, allMenus, source, updateBreadcrumbs]);
+  }, [location.pathname, allMenus, source, updateBreadcrumbs, setCustomBreadcrumbs]);
 };

@@ -49,13 +49,12 @@ def error_frame(
     channel_id: str | None = None,
     retry_after_seconds: int | None = None,
 ) -> dict[str, Any]:
-    """SSE ``error`` payload; ``message`` is the deprecated alias of ``error``."""
+    """SSE ``error`` payload; ``msg`` is user-facing, ``error`` is diagnostics."""
 
     frame: dict[str, Any] = {
         "code": code,
         "msg": msg,
         "error": error,
-        "message": error,
         "attempts": attempts,
         "channel_id": channel_id,
         "retryable": retryable,

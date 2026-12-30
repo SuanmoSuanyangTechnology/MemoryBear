@@ -15,11 +15,16 @@ from sqlalchemy.sql import Select
 from ..errors import KnowledgeError
 
 
-def localized_query_validation(value: Any, handler: ValidatorFunctionWrapHandler) -> Any:
+def localized_query_validation(
+    value: Any, handler: ValidatorFunctionWrapHandler, *, field: str | None = None,
+) -> Any:
     try:
         return handler(value)
     except ValidationError as exc:
         errors = exc.errors(include_input=False, include_context=False)
+        if field is not None:
+            for error in errors:
+                error["loc"] = ("query", field, *error["loc"])
         raise KnowledgeError.from_code(
             "KB_VALIDATION_ERROR", status_code=422, diagnostic=validation_diagnostic(errors),
         ) from exc

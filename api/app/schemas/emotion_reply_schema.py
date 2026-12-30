@@ -2,7 +2,8 @@
 
 from typing import Annotated
 
-from pydantic import BaseModel, ConfigDict, Field, StringConstraints
+from pydantic import BaseModel, ConfigDict, Field, StringConstraints, field_validator
+from redbear_model.emotion.contracts import round_reply_score
 
 from app.schemas.response_schema import ApiResponse
 
@@ -22,6 +23,12 @@ class EmotionReplyData(BaseModel):
     do: list[str] = Field(default_factory=list)
     avoid: list[str] = Field(default_factory=list)
     prompt_injection: str | None = None
+
+    @field_validator("score")
+    @classmethod
+    def keep_reply_precision(cls, value: float | None) -> float | None:
+        """接口口径为四位小数；存储侧（Redis/Neo4j/ES）保留模型原始值。"""
+        return round_reply_score(value)
 
 
 class EmotionReplyResponse(ApiResponse):

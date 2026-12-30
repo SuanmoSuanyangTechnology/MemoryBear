@@ -60,6 +60,7 @@ from sqlalchemy import select, tuple_
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import Session, joinedload
 
+from app.core.config import settings
 from app.core.utils.datetime_utils import to_timestamp_ms
 from app.models.models_model import ModelBase, ModelChannel, ModelConfig
 from app.services.channel_service import cipher_from_env
@@ -136,6 +137,8 @@ def to_profile(row: ModelConfig) -> ModelProfile:
 def _config_snapshot(row: ModelConfig) -> ModelConfigSnapshot:
     return ModelConfigSnapshot(
         model_config_id=row.id,
+        custom_channel_id=row.custom_channel_id,
+        is_legacy_channel=row.is_legacy_channel is True,
         tenant_id=row.tenant_id,
         provider=ModelProvider(row.provider),
         name=row.name,
@@ -164,6 +167,7 @@ def _channel_snapshot(row: ModelChannel) -> ChannelSnapshot:
         priority=row.priority,
         cooldown_until_ms=row.cooldown_until_ms,
         source=row.source,
+        protocol=row.protocol if settings.MODEL_DEPLOYMENT_MODE == "community" else None,
         extra=dict(row.extra or {}),
         created_at_ms=_created_ms(row.created_at),
         updated_at_ms=_created_ms(row.updated_at),
@@ -190,7 +194,11 @@ def _resolve_plan_sync(
     if config is None:
         return None
     effective_tenant = _normalize_tenant_id(tenant_id) or config.tenant_id
+    if config.is_legacy_channel:
+        registry = SyncSQLChannelRegistry(registry.db, SOURCE)
     channels = registry.get_active_channels(effective_tenant, provider=config.provider)
+    if not config.is_public:
+        channels = [ch for ch in channels if ch.source != "platform"]
     loads = channel_loads_sync(registry.db, effective_tenant)
     resolved, chain = resolve_and_chain_from_pool(
         config,
@@ -224,6 +232,8 @@ async def _resolve_plan_async(
     if config is None:
         return None
     effective_tenant = _normalize_tenant_id(tenant_id) or config.tenant_id
+    if config.is_legacy_channel:
+        registry = AsyncSQLChannelRegistry(registry.db, SOURCE)
     channels = await registry.get_active_channels(effective_tenant, provider=config.provider)
     loads = await channel_loads_async(registry.db, effective_tenant)
     resolved, chain = resolve_and_chain_from_pool(
@@ -402,6 +412,7 @@ def _member_configs_sync(
         .where(
             ModelConfig.tenant_id == tenant_id,
             ModelConfig.provider != ModelProvider.COMPOSITE,
+            ModelConfig.custom_channel_id.is_(None) | ModelConfig.is_legacy_channel.is_(True),
             tuple_(ModelConfig.provider, ModelConfig.name).in_(list(pairs)),
         )
         .order_by(
@@ -428,6 +439,7 @@ async def _member_configs_async(
         .where(
             ModelConfig.tenant_id == tenant_id,
             ModelConfig.provider != ModelProvider.COMPOSITE,
+            ModelConfig.custom_channel_id.is_(None) | ModelConfig.is_legacy_channel.is_(True),
             tuple_(ModelConfig.provider, ModelConfig.name).in_(list(pairs)),
         )
         .order_by(
@@ -549,11 +561,14 @@ def resolve_composite_plan_sync(
     db: Session,
     config_row: ModelConfig,
     tenant_id: uuid.UUID | None = None,
+    *,
+    pairs: Sequence[tuple[str, str]] | None = None,
 ) -> ResolvedWithPlan:
     """组合解析 + 换渠道计划（sync）：取首个可解密候选，计划链自该位切片。"""
     effective_tenant = _normalize_tenant_id(tenant_id) or config_row.tenant_id
     composite = SOURCE.config_snapshot(config_row)
-    pairs = _member_pairs(composite)
+    if pairs is None:
+        pairs = _member_pairs(composite)
     if not pairs:
         raise _composite_unresolvable(composite, "composite config declares no members")
     members = _composite_members(
@@ -563,9 +578,15 @@ def resolve_composite_plan_sync(
         raise _composite_unresolvable(
             composite, "composite members unresolved (deprecated/nested/invalid provider)"
         )
-    channels = SyncSQLChannelRegistry(db, SOURCE, cache=_shared_cache).get_active_channels(
+    cache = None if any(m.config.is_legacy_channel for m in members) else _shared_cache
+    channels = SyncSQLChannelRegistry(db, SOURCE, cache=cache).get_active_channels(
         effective_tenant, provider=None
     )
+    # 平台成员只能由模型服务执行。自备候选为空时不初始化凭据解密器。
+    providers = {provider for provider, _ in pairs}
+    channels = [ch for ch in channels if ch.source != "platform" and ch.provider in providers]
+    if not channels:
+        raise _composite_unresolvable(composite, "no available composite member channel")
     resolved, chain = resolve_composite_head(
         composite,
         members,
@@ -607,8 +628,9 @@ async def resolve_composite_plan_async(
         raise _composite_unresolvable(
             composite, "composite members unresolved (deprecated/nested/invalid provider)"
         )
+    cache = None if any(m.config.is_legacy_channel for m in members) else _shared_cache
     channels = (
-        await AsyncSQLChannelRegistry(db, SOURCE, cache=_shared_cache).get_active_channels(
+        await AsyncSQLChannelRegistry(db, SOURCE, cache=cache).get_active_channels(
             effective_tenant, provider=None
         )
     )

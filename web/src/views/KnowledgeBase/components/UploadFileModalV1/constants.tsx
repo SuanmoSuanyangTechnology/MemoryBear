@@ -5,14 +5,11 @@ import {
   // SlidersOutlined,
 } from '@ant-design/icons';
 
-import type { KnowledgeBaseDocumentData } from '@/views/KnowledgeBase/types';
 import type {
   DocumentChunkingWrite,
   DocumentLayout,
   DocumentProcessingWrite,
 } from '@/views/KnowledgeBase/typesDocumentV1';
-import type { ExtendedParserConfig } from '../CreateKnowledgeBaseModal/types';
-import { splitDelimiters } from '../CreateKnowledgeBaseModal/constants';
 import type { ConfigSection, ConfigSectionKey, UploadFormValues } from './types';
 
 /** Parsing config section definitions (the order is the navigation order in the prototype). */
@@ -67,28 +64,6 @@ export const defaultFormValues: UploadFormValues = {
   multimodal_enabled: false,
   qa_enabled: false,
   auto_questions: 3,
-};
-
-/** Map an existing document's parser_config back to form values for backfilling when rechunking. */
-export const documentToFormValues = (document: KnowledgeBaseDocumentData): UploadFormValues => {
-  const pc = (document.parser_config || {}) as ExtendedParserConfig;
-  return {
-    layout_recognize: pc.layout_recognize ?? 'mineru',
-    document_kind: pc.doc_type === 'qa' ? 'qa' : null,
-    vision_mode: Number(pc.image?.vision_mode ?? 1),
-    chunk_strategy: pc.parent_chunk_mode
-      ? 'parent-child'
-      : pc.chunk_overlap !== undefined ? 'custom' : 'default',
-    parent_chunk_mode: pc.parent_chunk_mode ?? 'paragraph',
-    parent_chunk_token_num: pc.parent_chunk_token_num ?? 1024,
-    parent_chunk_delimiter: splitDelimiters(pc.parent_chunk_delimiter),
-    chunk_token_num: pc.chunk_token_num ?? 512,
-    chunk_overlap: pc.chunk_overlap ?? 52,
-    delimiter: splitDelimiters(pc.delimiter),
-    multimodal_enabled: Boolean(pc.image?.vision_enabled),
-    qa_enabled: (pc.auto_questions ?? 0) > 0,
-    auto_questions: pc.auto_questions ?? 3,
-  };
 };
 
 const toLayout = (value?: string): DocumentLayout =>

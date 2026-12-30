@@ -27,6 +27,7 @@ from sqlalchemy.orm import Session
 from starlette.exceptions import HTTPException
 
 from ..cache.workflow_cache import delete_workflow_config
+from .app_version import advance_app_version, commit_app_edit
 from ..errors import (
     BizCode,
     BusinessException,
@@ -51,6 +52,7 @@ from ..models import (
     WorkflowToolConfig,
 )
 from ..models.app_model import AppStatus, AppType
+from ..models.workspace_model import Workspace
 from ..plugins import get_plugin
 from ..repositories import cross_domain_read
 from ..repositories.app_repository import AppRepository, get_apps_by_id
@@ -591,6 +593,14 @@ class AppService:
             extra={"app_id": str(app_id), "mode": config.orchestration_mode},
         )
 
+    def _supports_ontology(self, workspace_id: uuid.UUID) -> bool:
+        return self.db.scalar(select(Workspace.storage_type).where(Workspace.id == workspace_id)) == "neo4j"
+
+    @staticmethod
+    def _ontology_scope():
+        # Shared apps follow their owning workspace, not the viewer's workspace.
+        return App.workspace_id.in_(select(Workspace.id).where(Workspace.storage_type == "neo4j"))
+
     def _load_ontology_map(
             self,
             app_ids: list[uuid.UUID],
@@ -612,6 +622,10 @@ class AppService:
             return None
         if not app_ids:
             return {}
+        eligible = set(self.db.scalars(select(App.id).where(App.id.in_(app_ids), self._ontology_scope())))
+        app_ids = [key for key in app_ids if key in eligible]
+        if not app_ids:
+            return {}
         try:
             if getattr(binder, "uses_local_db", True):
                 # Wrap in a SAVEPOINT: if the aggregation SQL fails, only the
@@ -627,7 +641,8 @@ class AppService:
             if tenant_id is None and workspace_id is not None:
                 tenant_id = cross_domain_read.get_workspace_tenant_id(self.db, workspace_id)
             self.db.rollback()
-            return binder.load_app_ontology_batch(self.db, app_ids, tenant_id)
+            result = binder.load_app_ontology_batch(self.db, app_ids, tenant_id)
+            return None if result is None else {k: v for k, v in result.items() if k in eligible}
         except Exception as e:
             logger.error("应用本体聚合失败", extra={"error": str(e)}, exc_info=True)
             return None
@@ -858,6 +873,7 @@ class AppService:
 
         app_dict = {
             "id": app.id,
+            "config_version": app.config_version,
             "workspace_id": app.workspace_id,
             "created_by": app.created_by,
             "name": display_name,
@@ -1016,12 +1032,13 @@ class AppService:
             # only run after the local commit (no remote call inside a
             # transaction) and is compensated when it fails.
             binder = get_plugin(ONTOLOGY_BINDING_PLUGIN)
-            remote_bind = bool(data.ontology_id) and binder is not None and not getattr(
+            bind = bool(data.ontology_id) and binder is not None and self._supports_ontology(workspace_id)
+            remote_bind = bind and not getattr(
                 binder, "uses_local_db", True
             )
             if remote_bind and tenant_id is None:
                 raise BusinessException("缺少租户信息，无法绑定本体", BizCode.INVALID_PARAMETER)
-            if data.ontology_id and not remote_bind:
+            if bind and not remote_bind:
                 self._bind_ontology_in_session(app.id, tenant_id, data.ontology_id)
 
             self.db.commit()
@@ -1120,6 +1137,7 @@ class AppService:
             *,
             app_id: uuid.UUID,
             data: app_schema.AppUpdate,
+            expected_version: int | None,
             workspace_id: uuid.UUID | None = None
     ) -> App:
         """Update basic app information.
@@ -1141,19 +1159,15 @@ class AppService:
         app = self._get_app_or_404(app_id)
         self._validate_app_writable(app, workspace_id)
 
-        changed = False
-        for field_name in [
-            "name", "description", "icon", "icon_type", "visibility", "status", "tags",
-        ]:
-            val = getattr(data, field_name, None)
-            if val is not None:
+        changes = data.model_dump(exclude_none=True, exclude={"config_version"})
+        if changes:
+            version = advance_app_version(self.db, app_id, expected_version)
+            # The legacy unconditional writer may have waited for another edit.
+            if expected_version is None:
+                self.db.refresh(app)
+            for field_name, val in changes.items():
                 setattr(app, field_name, val)
-                changed = True
-
-        if changed:
-            app.updated_at = utcnow_naive()
-            self.db.commit()
-            self.db.refresh(app)
+            commit_app_edit(self.db, app, app_id, version)
             logger.info("应用更新成功", extra={"app_id": str(app_id)})
         else:
             logger.debug("应用无变更", extra={"app_id": str(app_id)})
@@ -1249,7 +1263,10 @@ class AppService:
         # transaction). The in-process binder lives in the monolith and runs its
         # own delete path, so this service never sees one.
         binder = get_plugin(ONTOLOGY_BINDING_PLUGIN)
-        remote_unbind = binder is not None and not getattr(binder, "uses_local_db", True)
+        remote_unbind = (
+            binder is not None and not getattr(binder, "uses_local_db", True)
+            and self._supports_ontology(app.workspace_id)
+        )
         if remote_unbind and tenant_id is None:
             tenant_id = cross_domain_read.get_workspace_tenant_id(self.db, app.workspace_id)
 
@@ -1997,6 +2014,7 @@ class AppService:
                 )
                 ontology_filter = None
             elif getattr(ontology_binder, "uses_local_db", True):
+                filters.append(self._ontology_scope())
                 filters.extend(ontology_binder.build_list_filters(ontology_status, field_search))
                 ontology_filter = None
         # shared_only implies include_shared; enforce to avoid confusing API usage
@@ -2043,9 +2061,10 @@ class AppService:
             # returns the subset matching the ontology filter. The match is
             # tenant-scoped, so the tenant resolves from the workspace before
             # the transaction ends (no remote calls inside a transaction).
-            candidates = list(
-                self.db.scalars(select(App.id).where(scope)).all()
-            )
+            scope = and_(scope, self._ontology_scope())
+            candidates = list(self.db.scalars(select(App.id).where(scope)))
+            if not candidates:
+                return [], 0
             if tenant_id is None:
                 tenant_id = cross_domain_read.get_workspace_tenant_id(self.db, workspace_id)
             self.db.rollback()
@@ -2131,6 +2150,7 @@ class AppService:
             *,
             app_id: uuid.UUID,
             data: app_schema.AgentConfigUpdate,
+            expected_version: int | None,
             workspace_id: uuid.UUID | None = None
     ) -> AgentConfig:
         """Update the Agent config.
@@ -2176,6 +2196,7 @@ class AppService:
                     self.db, data.default_model_config_id, tenant_id=tenant_id
                 )
 
+        version = advance_app_version(self.db, app_id, expected_version)
         stmt = (
             select(AgentConfig)
             .where(AgentConfig.app_id == app_id, AgentConfig.is_active.is_(True))
@@ -2221,8 +2242,7 @@ class AppService:
 
         agent_cfg.updated_at = now
 
-        self.db.commit()
-        self.db.refresh(agent_cfg)
+        commit_app_edit(self.db, agent_cfg, app_id, version)
 
         logger.info("Agent 配置更新成功", extra={"app_id": str(app_id)})
         return agent_cfg
@@ -2298,7 +2318,9 @@ class AppService:
             )
             if not release:
                 raise BusinessException("该应用尚未发布，无法使用", BizCode.APP_NOT_PUBLISHED)
-            return self._agent_config_from_release(release)
+            config = self._agent_config_from_release(release)
+            config.config_version = app.config_version
+            return config
 
         stmt = select(AgentConfig).where(
             AgentConfig.app_id == app_id,
@@ -2308,6 +2330,10 @@ class AppService:
         )
 
         config = self.db.scalars(stmt).first()
+        if config:
+            # Read-time enrichment must not dirty the draft or trigger autoflush.
+            self.db.expunge(config)
+            config.config_version = app.config_version
 
         try:
             config_memory = config.memory
@@ -2320,7 +2346,9 @@ class AppService:
 
         # Return a default config template (not saved to the DB)
         logger.debug("配置不存在，返回默认模板", extra={"app_id": str(app_id)})
-        return self._create_default_agent_config(app_id)
+        config = self._create_default_agent_config(app_id)
+        config.config_version = app.config_version
+        return config
 
     def get_default_model_parameters(
             self,
@@ -2454,22 +2482,23 @@ class AppService:
             )
             if not release:
                 raise BusinessException("该应用尚未发布，无法使用", BizCode.APP_NOT_PUBLISHED)
-            return self._workflow_config_from_release(release)
+            config = self._workflow_config_from_release(release)
+            config.config_version = app.config_version
+            return config
 
         repo = WorkflowConfigRepository(self.db)
         config = repo.get_by_app_id(app_id)
-        if config:
-            return config
-
-        # Return a default config template (not saved to the DB)
-        logger.debug("配置不存在，返回默认模板", extra={"app_id": str(app_id)})
-        return self._create_default_workflow_config(app_id, app.type)
+        if not config:
+            config = self._create_default_workflow_config(app_id, app.type)
+        config.config_version = app.config_version
+        return config
 
     def update_workflow_config(
             self,
             *,
             app_id: uuid.UUID,
             data: workflow_schema.WorkflowConfigUpdate,
+            expected_version: int | None,
             workspace_id: uuid.UUID | None = None,
             redis_client: Any,
     ) -> WorkflowConfig:
@@ -2503,6 +2532,7 @@ class AppService:
                 BizCode.APP_TYPE_NOT_SUPPORTED,
             )
 
+        version = advance_app_version(self.db, app_id, expected_version)
         # Load the existing config
         repo = WorkflowConfigRepository(self.db)
         workflow_cfg = repo.get_by_app_id(app_id)
@@ -2582,8 +2612,7 @@ class AppService:
             workflow_cfg.workflow_type = config_dict["workflow_type"]
             workflow_cfg.updated_at = now
 
-        self.db.commit()
-        self.db.refresh(workflow_cfg)
+        commit_app_edit(self.db, workflow_cfg, app_id, version)
         delete_workflow_config(redis_client, app_id)
 
         logger.info("Workflow 配置更新成功", extra={"app_id": str(app_id)})

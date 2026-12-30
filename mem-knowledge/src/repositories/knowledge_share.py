@@ -5,12 +5,14 @@ from __future__ import annotations
 import logging
 import uuid
 
-from sqlalchemy import delete, func, or_, select
+from sqlalchemy import delete, func, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..api.query_validation import execute_list_page
 from ..api.schemas.knowledge_share import KnowledgeShareCreate
-from ..models.owned import KnowledgeShare
+from ..models.owned import Knowledge, KnowledgeShare, KnowledgeType, PermissionType
+from ..models.references import Workspace
+from ..utils.datetime_utils import utcnow_naive
 
 logger = logging.getLogger(__name__)
 
@@ -129,6 +131,50 @@ async def get_knowledgeshare_by_target_kb_id_in_source_workspace_async(
         )
     )
     return result.scalars().first()
+
+
+async def share_workspaces_available(
+    db: AsyncSession, share: KnowledgeShare, tenant_id: uuid.UUID,
+) -> bool:
+    result = await db.execute(
+        select(Workspace.tenant_id, Workspace.is_active)
+        .where(Workspace.id.in_((share.source_workspace_id, share.target_workspace_id)))
+    )
+    workspaces = result.all()
+    return len(workspaces) == 2 and all(
+        workspace.is_active and workspace.tenant_id == tenant_id for workspace in workspaces
+    )
+
+
+async def update_reference_status(
+    db: AsyncSession, share: KnowledgeShare, status: int,
+) -> bool:
+    # 与创建、撤销共享互斥，允许不同目标同时读取源库。
+    source_type = await db.scalar(
+        select(Knowledge.type).where(
+            Knowledge.id == share.source_kb_id,
+            Knowledge.workspace_id == share.source_workspace_id,
+            Knowledge.status != 2,
+            Knowledge.type != KnowledgeType.FOLDER,
+            Knowledge.permission_id == PermissionType.Private,
+        ).with_for_update(read=True)
+    )
+    if source_type is None:
+        return False
+    saved_id = await db.scalar(
+        update(Knowledge)
+        .where(
+            Knowledge.id == share.target_kb_id,
+            Knowledge.workspace_id == share.target_workspace_id,
+            Knowledge.permission_id == PermissionType.Share,
+            Knowledge.type == source_type,
+            # 0 属于接收方自行停用，源方只能在共享中和已暂停之间切换。
+            Knowledge.status.in_((1, 2)),
+        )
+        .values(status=status, updated_at=utcnow_naive())
+        .returning(Knowledge.id)
+    )
+    return saved_id is not None
 
 
 async def delete_knowledgeshare_by_id_async(

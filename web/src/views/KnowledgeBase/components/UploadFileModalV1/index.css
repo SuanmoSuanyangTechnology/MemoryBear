@@ -1,0 +1,4 @@
+/* Keep the upload queue alive without covering the next configuration dialog. */
+body:has(.kb-configuration-modal) .ant-notification-notice-wrapper:has(.kb-upload-progress) {
+  visibility: hidden;
+}

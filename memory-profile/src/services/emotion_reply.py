@@ -6,10 +6,22 @@ import logging
 from collections.abc import Awaitable, Callable
 from uuid import UUID
 
+import httpx
+from redbear_model.emotion.contracts import (
+    EmotionDecision,
+    FastWriteEmotionResult,
+    normalize_emotion_leaf,
+)
+from redbear_model.errors import RemoteInvokeCancelledError
+
 from src.common.errors import BizCode, ProfileError
-from src.common.vocabulary import normalize_emotion_type
+from src.infrastructure.emotion_classifier import EmotionClassifier
+from src.infrastructure.model_service import ModelServiceManager
+from src.infrastructure.postgres import PostgresManager
 from src.middleware.auth import SOURCE_EXTERNAL, MemoryPrincipal
+from src.repositories.workspace import WorkspaceRepository
 from src.schemas.emotion_reply import EmotionPolicy, EmotionReplyData
+from src.services.model_config import ModelConfigService, ModelConfigurationError
 
 logger = logging.getLogger(__name__)
 
@@ -47,7 +59,7 @@ async def resolve_app_emotion_policy[Strategy](
     emotion_code: str,
 ) -> Strategy | None:
     """Look up a detected emotion through an app- and tenant-scoped policy reader."""
-    normalized_code = normalize_emotion_type(emotion_code)
+    normalized_code = normalize_emotion_leaf(emotion_code)
     if normalized_code is None:
         return None
     return await load_policy(app_id, tenant_id, workspace_id, normalized_code)
@@ -56,13 +68,17 @@ async def resolve_app_emotion_policy[Strategy](
 class EmotionReplyService:
     def __init__(
         self,
-        predict: Callable[[str], Awaitable[tuple[str, float] | None]],
+        classifier: EmotionClassifier,
         load_policy: Callable[[str, str, UUID, UUID], Awaitable[EmotionPolicy | None]],
         *,
+        postgres: PostgresManager,
+        model_service: ModelServiceManager,
         policy_enabled: bool,
     ) -> None:
-        self._predict = predict
+        self._classifier = classifier
         self._load_policy = load_policy
+        self._workspaces = WorkspaceRepository(postgres)
+        self._model_config = ModelConfigService.from_postgres(postgres, model_service)
         self._policy_enabled = policy_enabled
 
     async def resolve(self, context: MemoryPrincipal, message: str) -> EmotionReplyData:
@@ -77,22 +93,27 @@ class EmotionReplyService:
 
         trace_id = context.trace_id
         try:
-            result = await self._predict(message)
-        except Exception:
-            result = None
+            result = await self._predict_emotion(context.workspace_id, message)
+        except RemoteInvokeCancelledError:
+            raise
+        except Exception as exc:
+            logger.warning(
+                "emotion reply degraded: request_id=%s fault=detect_error error_type=%s",
+                trace_id, type(exc).__name__,
+            )
+            return EmotionReplyData()
         if result is None:
             logger.warning(
                 "emotion reply degraded: request_id=%s fault=emotion_unavailable", trace_id
             )
             return EmotionReplyData()
 
-        code, score = result
-        data = EmotionReplyData(emotion_code=code, score=score)
+        data = EmotionReplyData(emotion_code=result.emotion, score=result.score)
         try:
             policy = await self._load_policy(
-                code, trace_id, context.tenant_id, context.workspace_id
+                result.emotion, trace_id, context.tenant_id, context.workspace_id
             )
-        except Exception:
+        except (httpx.HTTPError, TimeoutError, ValueError):
             logger.warning(
                 "emotion reply degraded: request_id=%s fault=policy_read_failed", trace_id
             )
@@ -106,3 +127,20 @@ class EmotionReplyService:
                 data.avoid = policy.avoid
                 data.prompt_injection = fragment
         return data
+
+    async def _predict_emotion(
+        self, workspace_id: UUID, message: str,
+    ) -> FastWriteEmotionResult | None:
+        async def fallback(
+            messages: list[tuple[str, str]], schema: type[EmotionDecision],
+        ) -> EmotionDecision:
+            workspace = await self._workspaces.workspace_row(workspace_id)
+            if workspace is None:
+                raise ValueError("emotion fallback workspace unavailable")
+            try:
+                model = await self._model_config.chat_model_for_workspace(workspace)
+            except ModelConfigurationError as exc:
+                raise ValueError("emotion fallback LLM unavailable") from exc
+            return await model.call_structured(messages, schema)
+
+        return await self._classifier.predict(message, fallback=fallback)

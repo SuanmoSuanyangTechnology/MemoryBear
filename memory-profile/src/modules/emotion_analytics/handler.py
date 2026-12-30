@@ -10,6 +10,7 @@ from src.common.responses import ApiResponse, legacy_fail_response
 from src.middleware.auth import MemoryPrincipal
 from src.runtime import ProfileRuntime
 from src.services.emotion_analytics import EmotionAnalyticsService
+from src.services.emotion_calculations import Surface
 from src.services.operations import OperationService
 
 logger = logging.getLogger(__name__)
@@ -20,7 +21,9 @@ class EmotionAnalyticsHandler:
         self.operations = OperationService(runtime)
         self.service = EmotionAnalyticsService(runtime)
 
-    async def read(self, action: str, context: MemoryPrincipal, body, language: str):
+    async def read(
+        self, action: str, context: MemoryPrincipal, body, language: str, surface: Surface = "v1"
+    ):
         try:
             if action == "tags":
                 data = await self.service.tags(
@@ -30,14 +33,15 @@ class EmotionAnalyticsHandler:
                     body.end_date,
                     body.limit,
                     language,
+                    surface,
                 )
             elif action == "wordcloud":
                 data = await self.service.wordcloud(
-                    context.workspace_id, body.end_user_id, body.limit
+                    context.workspace_id, body.end_user_id, body.limit, surface
                 )
             elif action == "health":
                 data = await self.service.health(
-                    context.workspace_id, body.end_user_id, body.time_range
+                    context.workspace_id, body.end_user_id, body.time_range, surface
                 )
             else:
                 data = await self.service.suggestions(context.workspace_id, body.end_user_id)
@@ -73,6 +77,7 @@ class EmotionAnalyticsHandler:
         sort: str = "asc",
         start: date | None = None,
         end: date | None = None,
+        surface: Surface = "v1",
     ):
         try:
             data = await self.service.daily(
@@ -86,6 +91,7 @@ class EmotionAnalyticsHandler:
                 sort=sort,
                 start=start,
                 end=end,
+                surface=surface,
             )
             return ApiResponse(
                 data=data, msg="情绪数据概览获取成功" if overview else "情绪时间轴获取成功"

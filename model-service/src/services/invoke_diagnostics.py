@@ -33,6 +33,32 @@ _REQUEST_ID_HEADERS = (
 )
 
 
+def _upstream_fields(exc: BaseException) -> dict[str, Any]:
+    """Safe upstream identifiers already on an exception chain; never reads bodies."""
+    result: dict[str, Any] = {}
+    seen: set[int] = set()
+    pending: list[BaseException] = [exc]
+    while pending:
+        current = pending.pop()
+        if id(current) in seen:
+            continue
+        seen.add(id(current))
+        for attribute, output in (
+            ("status_code", "upstream_status"),
+            ("provider_code", "upstream_error_code"),
+            ("provider_request_id", "upstream_request_id"),
+        ):
+            if output not in result:
+                value = getattr(current, attribute, None)
+                if value is not None:
+                    result[output] = value
+        if current.__context__ is not None and not current.__suppress_context__:
+            pending.append(current.__context__)
+        if current.__cause__ is not None:
+            pending.append(current.__cause__)
+    return result
+
+
 @dataclass
 class InvokeDiagnostics:
     fields: dict[str, Any]
@@ -129,12 +155,14 @@ class InvokeDiagnostics:
         try:
             details = self.exception(error) if error is not None else None
             if details is not None and event in {"model_sdk_failed", "model_provider_failed"}:
+                node = _upstream_fields(error)
                 self.last_provider_failure = {
                     "event": event,
                     "stage": self.stage,
                     **self.candidate,
                     "error_type": type(error).__name__,
                     "error_message": str(error),
+                    **node,
                 }
             payload = {
                 "event": event,
@@ -167,6 +195,49 @@ class InvokeDiagnostics:
         }
         self.stage = "provider_call"
         self.emit("model_attempt_started")
+
+    def start_platform_candidate(
+        self,
+        *,
+        config_id: object,
+        provider: object,
+        model_name: str,
+        channel_id: object | None,
+        base_url: str,
+        attempt_no: int,
+        secret: str = "",
+    ) -> None:
+        if secret:
+            self.secrets.add(secret)
+        self.candidate = {
+            "actual_config_id": str(config_id),
+            "provider": provider.value if hasattr(provider, "value") else str(provider),
+            "model_name": model_name,
+            "channel_id": str(channel_id) if channel_id else None,
+            "base_url": base_url,
+            "attempt_no": attempt_no,
+        }
+        self.stage = "provider_call"
+        self.emit("model_attempt_started")
+
+    def platform_provider_failure(
+        self,
+        *,
+        error: BaseException | None,
+        upstream_url: str,
+        level: int = logging.WARNING,
+    ) -> None:
+        node = _upstream_fields(error) if error is not None else {}
+        self.emit(
+            "model_provider_failed",
+            level,
+            error=error,
+            provider_operation="platform",
+            upstream_url=upstream_url,
+            upstream_status=node.get("upstream_status"),
+            upstream_error_code=node.get("upstream_error_code"),
+            upstream_request_id=node.get("upstream_request_id"),
+        )
 
     def provider_failure(
         self,

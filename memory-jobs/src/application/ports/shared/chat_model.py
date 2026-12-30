@@ -22,5 +22,5 @@ class ChatModel(Protocol):
     def invoke(self, input: Any, **kwargs: Any) -> ChatResponse: ...
 
     def call_structured(
-        self, input: Any, schema: dict[str, Any] | type, **kwargs: Any
+        self, input: Any, schema: dict[str, Any] | type, *, prompt_only: bool = False, **kwargs: Any
     ) -> Any: ...

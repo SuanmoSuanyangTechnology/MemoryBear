@@ -176,11 +176,11 @@ class EmotionStatsService:
             ]
             # 独立短事务：Upsert 后立即提交关闭
             with get_db_context() as db:
-                DialogueEmotionRawRepository(db).upsert_raw_batch(payload)
+                upserted = DialogueEmotionRawRepository(db).upsert_raw_batch(payload)
                 db.commit()
             logger.info(
                 f"[EmotionStats] 实时补数完成: end_user_id={end_user_id}, "
-                f"tz={tz_name}, gap=[{start_dt}, {end_dt}), rows={len(payload)}"
+                f"tz={tz_name}, gap=[{start_dt}, {end_dt}), scanned={len(payload)}, upserted={upserted}"
             )
         finally:
             await connector.close()
@@ -378,7 +378,7 @@ class EmotionStatsService:
             close_connector: 是否在结束时关闭 connector（独立 driver 场景需关闭）
 
         Returns:
-            Dict: total_dialogues 等
+            Dict: total_dialogues 为本次写入或更新的行数（重扫同样计数）。
         """
         own_connector = connector is None
         if own_connector:
@@ -393,14 +393,14 @@ class EmotionStatsService:
                 await connector.close()
 
         payload = [dict(row, end_user_id=end_user_id) for row in rows]
-        total_dialogues = await asyncio.to_thread(cls._upsert_raw_rows, payload)
+        upserted = await asyncio.to_thread(cls._upsert_raw_rows, payload)
 
         logger.info(
-            "情绪明细同步完成: end_user_id=%s, window=[%s, %s), rows=%s",
-            end_user_id, start_dt, end_dt, total_dialogues,
+            "情绪明细同步完成: end_user_id=%s, window=[%s, %s), scanned=%s, upserted=%s",
+            end_user_id, start_dt, end_dt, len(payload), upserted,
         )
         return {
-            "total_dialogues": total_dialogues,
+            "total_dialogues": upserted,
             "window": [start_dt.isoformat(), end_dt.isoformat()],
         }
 

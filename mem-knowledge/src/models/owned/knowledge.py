@@ -3,7 +3,7 @@
 import enum
 import uuid
 
-from sqlalchemy import JSON, CheckConstraint, Column, DateTime, ForeignKey, Integer, String
+from sqlalchemy import JSON, CheckConstraint, Column, DateTime, ForeignKey, Index, Integer, String
 from sqlalchemy.dialects.postgresql import UUID
 from sqlalchemy.orm import relationship
 
@@ -16,6 +16,7 @@ from ..references.user import User
 
 
 class KnowledgeType(enum.StrEnum):
+    QA = "QA"
     General = "General"
     Web = "Web"
     ThirdParty = "Third-party"
@@ -50,6 +51,15 @@ class Knowledge(KnowledgeBase):
     __table_args__ = (
         CheckConstraint(SOURCE_TYPE_CHECK, name="ck_knowledges_source_type"),
         CheckConstraint(INDEX_STRATEGY_CHECK, name="ck_knowledges_index_strategy"),
+        # Dashboard counters filter top-level active KBs per workspace and created_at.
+        # Equality columns first, range column last.
+        Index(
+            "ix_knowledges_workspace_parent_status_created",
+            "workspace_id",
+            "parent_id",
+            "status",
+            "created_at",
+        ),
     )
 
     id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4, index=True)
@@ -81,6 +91,7 @@ class Knowledge(KnowledgeBase):
         default="Private",
         comment="permission ID:Private|Share|Memory",
     )
+    chunk_index_name = Column(String(255))
     embedding_id = Column(
         UUID(as_uuid=True),
         ForeignKey(ModelConfig.__table__.c.id, ondelete="SET NULL"),
@@ -145,6 +156,10 @@ class Knowledge(KnowledgeBase):
     configuration = relationship(
         "KnowledgeParserConfig", uselist=False, lazy="selectin", viewonly=True
     )
+
+    @property
+    def is_qa(self) -> bool:
+        return self.type == KnowledgeType.QA
 
     @property
     def is_folder(self) -> bool:

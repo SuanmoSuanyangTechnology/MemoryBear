@@ -15,15 +15,15 @@ import type { MenuProps, UploadProps } from 'antd';
 import type { ColumnsType } from 'antd/es/table';
 import type { UploadRef } from 'antd/es/upload/Upload';
 import { useTranslation } from 'react-i18next';
-import { useNavigate } from 'react-router-dom';
 import clsx from 'clsx';
 
 import {
   createSync,
   deleteDocument,
   downloadFile,
+  knowledgesChunkPolicy,
 } from '@/api/knowledgeBase';
-import { getDocumentListV1Url, rechunkDocumentV1 } from '@/api/knowledgeBaseDocument';
+import { getDocumentListV1Url } from '@/api/knowledgeBaseDocument';
 import SearchInput from '@/components/SearchInput';
 import StatusTag from '@/components/StatusTag';
 import Table, { type TableRef } from '@/components/Table';
@@ -40,15 +40,18 @@ import RelatedWikiDrawer, { type RelatedWikiDrawerRef } from './RelatedWikiDrawe
 import CreateFolderModal from '../../CreateFolderModal';
 import UploadFileModalV1, { type UploadFileModalV1Ref } from '../../UploadFileModalV1';
 import type { V1DocumentListQuery, V1DocumentsItem } from '../../../typesDocumentV1'
+import { isQaDocument } from '../../../typesDocumentV1'
+import DocumentDetailDrawer, { type DocumentDetailDrawerRef } from './DocumentDetailDrawer';
+import Tag from '@/components/Tag';
+import { usePermission } from '@/hooks/usePermission'
 
 export interface PrivateFileWorkspaceRef {
   refreshTable: () => void;
   openCreateFolder: (parentId: string, parentName?: string, parentPath?: string[]) => void;
 }
 
-/** File extensions accepted by the file picker. */
-const SUPPORTED_FILE_EXTENSIONS = ['pdf', 'doc', 'docx', 'xls', 'xlsx', 'csv', 'md', 'htm', 'html', 'json', 'ppt', 'pptx', 'txt', 'png', 'jpg', 'jpeg', 'gif', 'bmp', 'webp', 'mp3', 'mp4', 'mov', 'wav'];
-const ACCEPT_FILE_TYPES = SUPPORTED_FILE_EXTENSIONS.map((ext) => `.${ext}`).join(',');
+/** Default allowed file extensions, aligned with the backend chunk-policy list (lowercase, dot-prefixed). */
+const DEFAULT_ALLOWED_EXTENSIONS = ['.pdf', '.doc', '.docx', '.ppt', '.pptx', '.xls', '.xlsx', '.csv', '.txt', '.md', '.markdown', '.htm', '.html', '.json', '.jsonl', '.ldjson', '.png', '.jpg', '.jpeg', '.gif', '.webp', '.mp3', '.wav', '.mp4', '.mov'];
 
 /** Remove the extension only when it actually sits at the end of the file name, so matching substrings elsewhere are kept */
 const stripFileNameExtension = (fileName: string, fileExt?: string): string => {
@@ -70,7 +73,7 @@ interface PrivateFileWorkspaceProps {
   setQuery: Dispatch<SetStateAction<Record<string, unknown>>>;
   directoryCollapsed: boolean;
   onToggleDirectory: () => void;
-  onRefreshKnowledgeBase: () => Promise<V1KnowledgeListItem | null>;
+  onRefreshKnowledgeBase: (silent?: boolean) => Promise<V1KnowledgeListItem | null>;
   onRefreshDirectory: () => Promise<void>;
   onOpenWikiPage: (pageId: string) => void;
 }
@@ -78,10 +81,8 @@ interface PrivateFileWorkspaceProps {
 const PrivateFileWorkspace = forwardRef<PrivateFileWorkspaceRef, PrivateFileWorkspaceProps>(({
   knowledgeBase,
   knowledgeBaseId,
-  parentId,
   folder,
   folderPath,
-  knowledgeBaseFolderPath,
   query,
   setQuery,
   directoryCollapsed,
@@ -91,9 +92,10 @@ const PrivateFileWorkspace = forwardRef<PrivateFileWorkspaceRef, PrivateFileWork
   onOpenWikiPage,
 }, ref) => {
   const { t } = useTranslation();
+  const { hasAction } = usePermission();
   const { modal, message: messageApi } = App.useApp();
-  const navigate = useNavigate();
   const tableRef = useRef<TableRef>(null);
+  const documentDetailDrawerRef = useRef<DocumentDetailDrawerRef>(null);
   const relatedWikiDrawerRef = useRef<RelatedWikiDrawerRef>(null);
   const createFolderModalRef = useRef<CreateFolderModalRef>(null);
   const uploadFileModalRef = useRef<UploadFileModalV1Ref>(null);
@@ -104,16 +106,34 @@ const PrivateFileWorkspace = forwardRef<PrivateFileWorkspaceRef, PrivateFileWork
   const syncTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const syncStartTimeRef = useRef<number | null>(null);
   const [isSyncing, setIsSyncing] = useState(false);
+  const [acceptFileTypes, setAcceptFileTypes] = useState<string>(DEFAULT_ALLOWED_EXTENSIONS.join(','));
   const apiUrl = getDocumentListV1Url(knowledgeBaseId);
   const tableQuery = useMemo(() => ({ ...query, include_wiki_count: true }), [query]);
   // Whether the knowledge base index strategy generates Wiki pages; gates the Wiki column.
   const hasWikiIndex = knowledgeBase.index_strategy === 'wiki' || knowledgeBase.index_strategy === 'rag_wiki';
 
   const refreshTable = useCallback(() => tableRef.current?.loadData(), []);
+  // File changes should refresh both the file table and the knowledge base detail (doc_num etc.).
+  const refreshAfterFileChange = useCallback(() => {
+    refreshTable();
+    void onRefreshKnowledgeBase(true);
+  }, [onRefreshKnowledgeBase, refreshTable]);
 
   useEffect(() => {
     refreshTable();
   }, [apiUrl, refreshTable]);
+
+  // Fetch the upload policy once per knowledge base: the file picker accept list follows the backend `allowed_extensions`.
+  useEffect(() => {
+    knowledgesChunkPolicy(knowledgeBaseId)
+      .then((response) => {
+        const allowed = (response as { allowed_extensions?: string[] }).allowed_extensions;
+        if (Array.isArray(allowed) && allowed.length > 0) {
+          setAcceptFileTypes(allowed.join(','));
+        }
+      })
+      .catch(() => undefined);
+  }, [knowledgeBaseId]);
 
   const stopSyncing = useCallback(() => {
     if (syncIntervalRef.current) clearInterval(syncIntervalRef.current);
@@ -193,17 +213,9 @@ const PrivateFileWorkspace = forwardRef<PrivateFileWorkspaceRef, PrivateFileWork
   };
 
   const handleRechunking = (item: V1DocumentsItem) => {
-    modal.confirm({
-      title: t('knowledgeBase.reparseTitle'),
-      content: t('knowledgeBase.reparseConfirmContent', { name: item.file_name }),
-      onOk: () => {
-        rechunkDocumentV1(item.id)
-          .then(() => {
-            messageApi.success(t('common.operateSuccess'));
-            refreshTable();
-          })
-      },
-    })
+    if (hasAction('business.knowledge:save_config')) {
+      uploadFileModalRef.current?.handleRechunk(item, knowledgeBaseId);
+    }
   };
 
   const handleDelete = (item: V1DocumentsItem) => {
@@ -214,30 +226,39 @@ const PrivateFileWorkspace = forwardRef<PrivateFileWorkspaceRef, PrivateFileWork
       onOk: async () => {
         await deleteDocument(item.id as string);
         messageApi.success(t('common.deleteSuccess'));
-        refreshTable();
+        refreshAfterFileChange();
       },
     });
   };
 
   const getOptMenuItems = (row: V1DocumentsItem): MenuProps['items'] => {
+    const isQa = isQaDocument(row);
     const options: MenuProps['items'] = [
-      {
+      ...(isQa ? [{
+        key: 'exportQaPairs',
+        label: t('knowledgeBase.exportQaPairs'),
+        onClick: () => void downloadFile(row.file_id ?? '', row.file_name ?? '', false),
+      }] : []),
+      ...(hasAction('business.knowledge:download') ? [{
         key: 'download',
         label: t('knowledgeBase.download'),
         onClick: () => void downloadFile(row.file_id ?? '', row.file_name ?? ''),
-      },
-      {
+      }] : []),
+      ...(hasAction('business.knowledge:delete') ? [{
         key: 'delete',
         label: t('knowledgeBase.delete'),
         onClick: () => handleDelete(row),
-      },
+      }] : []),
     ];
-    if (row.processing_configuration?.parsing.document_kind === 'qa') return options;
-    return [{
-      key: 'rechunking',
-      label: t('knowledgeBase.reparseTitle'),
-      onClick: () => handleRechunking(row),
-    }, ...options];
+    if (isQa) return options;
+    return [
+      ...(hasAction('business.knowledge:reparse') ? [{
+        key: 'rechunking',
+        label: t('knowledgeBase.reparseTitle'),
+        onClick: () => handleRechunking(row),
+      }] : []),
+      ...options,
+    ];
   };
 
   const columns: ColumnsType<V1DocumentsItem> = [
@@ -256,21 +277,15 @@ const PrivateFileWorkspace = forwardRef<PrivateFileWorkspaceRef, PrivateFileWork
             />
             <span
               className="rb:min-w-0 rb:cursor-pointer rb:truncate rb:font-medium rb:text-gray-900 rb:hover:underline"
-              onClick={() => record.id && navigate(`/knowledge-base/${knowledgeBaseId}/DocumentDetails`, {
-                state: {
-                  documentId: record.id,
-                  parentId: parentId || knowledgeBaseId,
-                  breadcrumbPath: {
-                    knowledgeBaseFolderPath,
-                    knowledgeBase: { id: knowledgeBase.id, name: knowledgeBase.name, type: 'knowledgeBase' },
-                    documentFolderPath: folderPath,
-                    document: { id: record.id, name: record.file_name || '', type: 'record' },
-                  },
-                },
-              })}
+              onClick={() => documentDetailDrawerRef.current?.handleOpen(record, folderPath)}
             >
               {stripFileNameExtension(record.file_name || text, record.file_ext)}
             </span>
+            {isQaDocument(record) && (
+              <Tag color="warning" size="small">
+                {t('knowledgeBase.legacyQa')}
+              </Tag>
+            )}
           </Flex>
         );
       },
@@ -308,11 +323,9 @@ const PrivateFileWorkspace = forwardRef<PrivateFileWorkspaceRef, PrivateFileWork
             </button>
           );
         }
-        const processing = typeof record.progress === 'number'
-          && record.progress > 0 && record.progress < 1;
         return (
           <span className="rb:text-gray-600">
-            {processing ? t('knowledgeBase.documentWiki.processing') : t('knowledgeBase.documentWiki.pending')}
+            {t('knowledgeBase.documentWiki.pending')}
           </span>
         );
       },
@@ -352,31 +365,32 @@ const PrivateFileWorkspace = forwardRef<PrivateFileWorkspaceRef, PrivateFileWork
         );
       },
     },
-    { title: t('knowledgeBase.processingMode'), dataIndex: 'parser_id', key: 'parser_id', width: 100 },
     { title: 'ID', dataIndex: 'id', key: 'id' },
-    {
-      title: t('common.operation'),
-      key: 'action',
-      fixed: 'right',
-      width: 100,
-      render: (_, record) => (
-        <Space size="middle">
-          <Dropdown menu={{ items: getOptMenuItems(record) }} trigger={['click']}>
-            <MoreOutlined className="rb:text-base rb:font-semibold" />
-          </Dropdown>
-        </Space>
-      ),
-    },
+    ...(hasAction('business.knowledge:download') || hasAction('business.knowledge:delete') || hasAction('business.knowledge:reparse')
+      ? [{
+        title: t('common.operation'),
+        key: 'action',
+        fixed: 'right' as const,
+        width: 100,
+        render: (_: unknown, record: V1DocumentsItem) => (
+          <Space size="middle">
+            <Dropdown menu={{ items: getOptMenuItems(record) }} trigger={['click']}>
+              <MoreOutlined className="rb:text-base rb:font-semibold" />
+            </Dropdown>
+          </Space>
+        ),
+      }]
+      : []),
   ];
 
   const createItems: MenuProps['items'] = [
-    {
+    ...(hasAction('business.knowledge:upload') ? [{
       key: 'uploadFile',
       icon: <div className="rb:size-4 rb:bg-cover rb:bg-[url('@/assets/images/knowledgeBase/image.png')]" />,
       label: t('common.uploadFile'),
       onClick: () => openFilePicker('open', folder.parent_id ?? knowledgeBase.id),
-    },
-    {
+    }] : []),
+    ...(hasAction('business.knowledge:create') ? [{
       key: 'folder',
       icon: <div className="rb:size-4 rb:bg-cover rb:bg-[url('@/assets/images/knowledgeBase/folder.svg')]" />,
       label: <span>{t('knowledgeBase.createA')}{t('knowledgeBase.folder')}</span>,
@@ -385,7 +399,7 @@ const PrivateFileWorkspace = forwardRef<PrivateFileWorkspaceRef, PrivateFileWork
         parent_id: folder.parent_id ?? knowledgeBase.id,
         parent_name: folderPath.find((item) => item.id === folder.parent_id)?.name,
       }, undefined, folderPath.map((item) => item.name), true),
-    },
+    }] : []),
   ];
 
   const isSyncKnowledgeBase = typeof knowledgeBase?.processing_configuration?.sources?.website === 'object' || typeof knowledgeBase?.processing_configuration?.sources?.third_party === 'object';
@@ -407,18 +421,20 @@ const PrivateFileWorkspace = forwardRef<PrivateFileWorkspaceRef, PrivateFileWork
               onSearch={(value) => setQuery((previous) => ({ ...previous, keywords: value }))}
             />
             {isSyncKnowledgeBase ? (
-              <Button type="primary" loading={isSyncing} onClick={isSyncing ? stopSyncing : handleSync}>
-                {isSyncing ? t('knowledgeBase.syncing') : t('knowledgeBase.syncNow')}
-              </Button>
+              hasAction('business.knowledge:sync') && (
+                <Button type="primary" loading={isSyncing} onClick={isSyncing ? stopSyncing : handleSync}>
+                  {isSyncing ? t('knowledgeBase.syncing') : t('knowledgeBase.syncNow')}
+                </Button>
+              )
             ) : (
               <>
-                <Dropdown menu={{ items: createItems }} trigger={['click']}>
+                {createItems.length > 0 && <Dropdown menu={{ items: createItems }} trigger={['click']}>
                   <Button type="primary">+ {t('knowledgeBase.createImport')}</Button>
-                </Dropdown>
+                </Dropdown>}
                 <Upload
                   ref={uploadRef}
                   multiple
-                  accept={ACCEPT_FILE_TYPES}
+                  accept={acceptFileTypes}
                   showUploadList={false}
                   beforeUpload={handleBeforeUpload}
                   className="rb:hidden"
@@ -442,6 +458,11 @@ const PrivateFileWorkspace = forwardRef<PrivateFileWorkspaceRef, PrivateFileWork
           />
         </div>
       </Flex>
+      <DocumentDetailDrawer
+        ref={documentDetailDrawerRef}
+        knowledgeBaseId={knowledgeBaseId}
+        onStatusChange={refreshTable}
+      />
       <RelatedWikiDrawer
         ref={relatedWikiDrawerRef}
         knowledgeBaseId={knowledgeBaseId}
@@ -449,7 +470,7 @@ const PrivateFileWorkspace = forwardRef<PrivateFileWorkspaceRef, PrivateFileWork
       />
       <UploadFileModalV1
         ref={uploadFileModalRef}
-        refresh={refreshTable}
+        refresh={refreshAfterFileChange}
         onRequestFiles={() => openFilePicker('append')}
       />
       <CreateFolderModal ref={createFolderModalRef} refreshTable={onRefreshDirectory} />

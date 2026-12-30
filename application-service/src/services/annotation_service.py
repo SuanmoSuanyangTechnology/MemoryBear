@@ -45,8 +45,8 @@ class AnnotationService:
     ) -> AppAnnotation:
         return self.repo.create(app_id, workspace_id, created_by, question, answer, embedding)
 
-    def get_annotation(self, annotation_id: UUID) -> AppAnnotation | None:
-        return self.repo.get_by_id(annotation_id)
+    def get_annotation(self, app_id: UUID, annotation_id: UUID) -> AppAnnotation | None:
+        return self.repo.get_by_id(app_id, annotation_id)
 
     def list_annotations(
         self,
@@ -59,15 +59,16 @@ class AnnotationService:
 
     def update_annotation(
         self,
+        app_id: UUID,
         annotation_id: UUID,
         question: str | None = None,
         answer: str | None = None,
         embedding: list[float] | None = None,
     ) -> AppAnnotation | None:
-        return self.repo.update(annotation_id, question, answer, embedding)
+        return self.repo.update(app_id, annotation_id, question, answer, embedding)
 
-    def delete_annotation(self, annotation_id: UUID) -> bool:
-        return self.repo.delete(annotation_id)
+    def delete_annotation(self, app_id: UUID, annotation_id: UUID) -> bool:
+        return self.repo.delete(app_id, annotation_id)
 
     def batch_import(
         self,
@@ -87,9 +88,9 @@ class AnnotationService:
     # ==================== Hit Log ====================
 
     def list_hit_logs(
-        self, annotation_id: UUID, page: int = 1, pagesize: int = 20
+        self, app_id: UUID, annotation_id: UUID, page: int = 1, pagesize: int = 20
     ) -> tuple[list, int]:
-        return self.repo.list_hit_logs_by_annotation(annotation_id, page, pagesize)
+        return self.repo.list_hit_logs_by_annotation(app_id, annotation_id, page, pagesize)
 
     # ==================== Annotation Setting ====================
 
@@ -169,6 +170,38 @@ class AnnotationService:
         similarity = dot_product / (magnitude_a * magnitude_b)
         return max(-1.0, min(1.0, similarity))
 
+    @staticmethod
+    def record_hit(
+        db: Session,
+        *,
+        app_id: UUID,
+        annotation_id: UUID,
+        query: str,
+        similarity: float,
+        source: str,
+    ) -> dict | None:
+        """Commit the counter and log together only for a still-active match."""
+        repo = AnnotationRepository(db)
+        match = repo.increment_hit_count(app_id, annotation_id)
+        if match is None:
+            return None
+        matched_question, answer = match
+        repo.create_hit_log(
+            annotation_id=annotation_id,
+            app_id=app_id,
+            query=query,
+            matched_question=matched_question,
+            answer=answer,
+            similarity=similarity,
+            source=source,
+        )
+        return {
+            "annotation_id": str(annotation_id),
+            "question": matched_question,
+            "answer": answer,
+            "similarity": similarity,
+        }
+
     def find_best_match(
         self,
         query: str,
@@ -209,22 +242,14 @@ class AnnotationService:
                     best_match = annotation
 
             if best_match and best_similarity >= threshold:
-                self.repo.increment_hit_count(best_match.id)
-                self.repo.create_hit_log(
+                return self.record_hit(
+                    self.db,
+                    app_id=app_id or best_match.app_id,
                     annotation_id=best_match.id,
                     query=query,
-                    matched_question=best_match.question,
-                    answer=best_match.answer,
                     similarity=best_similarity,
-                    app_id=app_id or best_match.app_id,
                     source=source,
                 )
-                return {
-                    "annotation_id": str(best_match.id),
-                    "question": best_match.question,
-                    "answer": best_match.answer,
-                    "similarity": best_similarity,
-                }
 
             return None
 

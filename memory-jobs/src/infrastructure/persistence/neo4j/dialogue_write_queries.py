@@ -30,15 +30,14 @@ DIALOGUE_NODE_SAVE = """
          n.emotion_score AS prev_emotion_score,
          CASE WHEN n.write_mode = 'normal' AND dialogue.write_mode = 'fast'
               THEN [] ELSE [1] END AS canWrite
-    // 情绪独立于 canWrite 守卫，emotion / emotion_score 成对写入（入参两者都非空才写）：
-    // - canWrite 生效（新建 / normal 覆盖 fast / 同模式重试）：本次带情绪则覆盖；
-    // - 迟到 fast（canWrite=[]）：仅在 normal 节点尚无情绪时补写，已有情绪不覆盖；
-    // - 本次未带情绪（如正写不算情绪）：不触碰情绪字段，保留原值。
+    // 首次完成的情绪和分数成对保存，与 API 的 DIALOGUE_NODE_SAVE 一致：
+    // 只在该节点尚无情绪时写入，和 canWrite 守卫无关——同一 Dialogue 的重投、
+    // 正写覆盖快写都不改变已经继承到 Statement 的结果。
     // writeEmotion 先算出“这一笔是否真的改了情绪”，供返回身份使用。
     WITH n, dialogue, canWrite, prev_write_mode, prev_emotion, prev_emotion_score,
          CASE WHEN dialogue.emotion IS NOT NULL
                    AND dialogue.emotion_score IS NOT NULL
-                   AND (size(canWrite) > 0 OR n.emotion IS NULL)
+                   AND (n.emotion IS NULL OR n.emotion_score IS NULL)
               THEN true ELSE false END AS writeEmotion
     FOREACH (_ IN canWrite |
         SET n.end_user_id = dialogue.end_user_id,
@@ -57,7 +56,10 @@ DIALOGUE_NODE_SAVE = """
     )
     // 已知遗留：id 无内容哈希，同一 conv_id + seq 内容变更后重处理时，prev_emotion 可能属于旧内容。
     // uuid 为 null 表示守卫跳过且未补写情绪：调用方不得发布 outbox 事件。
+    // wrote_content 标明本次是否真正写入了正文/向量，迟到 fast 被 normal 挡下时为 false，
+    // 告警链路据此区分“本次没有写入向量”和“本次尝试写入但向量缺失”。
     RETURN CASE WHEN size(canWrite) > 0 OR writeEmotion THEN n.id ELSE null END AS uuid,
+           size(canWrite) > 0 AS wrote_content,
            prev_write_mode, prev_emotion, prev_emotion_score
 """
 

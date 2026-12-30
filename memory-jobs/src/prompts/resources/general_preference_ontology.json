@@ -1,0 +1,180 @@
+{
+  "ontology_id": "preference",
+  "domains": {
+    "general": {
+      "description": "跨生活、休闲、工作学习、交易和出行活动的长期用户偏好",
+      "subjects": [
+        {
+          "key": "physical_item",
+          "description": "用户希望选择的实体物品或物品属性",
+          "includes": "食物、饮品、衣物、用品、实体工具和设备，以及材质、重量、口味、装帧、性能等属性",
+          "boundary": "软件、应用、数字工具和信息内容归 information_resource；执行步骤归 action"
+        },
+        {
+          "key": "information_resource",
+          "description": "用户希望获取、使用或产出的信息资源",
+          "includes": "作品、主题、信息内容、软件、应用和数字工具",
+          "boundary": "实体工具归 physical_item；表达语言和呈现形式归 expression；操作步骤归 action"
+        },
+        {
+          "key": "expression",
+          "description": "信息的表达与呈现形式",
+          "includes": "自然语言、语气、篇幅、组织顺序和展示形式",
+          "boundary": "选择什么信息或数字工具归 information_resource；活动步骤和执行顺序归 action"
+        },
+        {
+          "key": "action",
+          "description": "用户希望采取、避免的行动或行动的执行方式",
+          "includes": "活动选择、操作方法、步骤先后、串行或并行关系以及协作分工",
+          "boundary": "实体物品选择归 physical_item；数字工具选择归 information_resource；时空、环境和参与者条件归 setting"
+        },
+        {
+          "key": "setting",
+          "description": "活动发生时的时空、物理、人员与社会条件",
+          "includes": "时间、地点、光照、温度、噪声、同行者、规模、参与者构成和社交氛围",
+          "boundary": "活动本身及执行步骤归 action；被选择的物品或信息资源不归 setting"
+        }
+      ],
+      "situation_keys": [
+        {
+          "key": "daily_living",
+          "description": "维持个人和家庭日常生活的活动",
+          "includes": "进食与饮水、如厕、个人卫生、睡眠、做饭、家务和家庭照料",
+          "boundary": "以娱乐、兴趣或锻炼为目的的活动归 leisure_exercise"
+        },
+        {
+          "key": "leisure_exercise",
+          "description": "以娱乐、个人兴趣或身体锻炼为目的的活动",
+          "includes": "观影、玩游戏、休闲阅读、徒步、跑步和健身",
+          "boundary": "服务于工作、教学或学习任务的活动归 work_study"
+        },
+        {
+          "key": "work_study",
+          "description": "完成工作、技术开发、教学或学习任务的活动",
+          "includes": "工作沟通与协作、编码、调试、报告、会议、备课、授课、作业和备考",
+          "boundary": "获取商品或服务、预约及提交申请归 transactions"
+        },
+        {
+          "key": "transactions",
+          "description": "获取商品或服务，或完成具体手续的活动",
+          "includes": "选购、付款、预约、退换、登记和提交申请",
+          "boundary": "移动、行程安排和旅途住宿归 travel"
+        },
+        {
+          "key": "travel",
+          "description": "移动、安排行程或在旅途中住宿的活动",
+          "includes": "通勤、乘车、规划路线、出差和旅途住宿",
+          "boundary": "不涉及移动或旅途住宿的日常家庭活动归 daily_living"
+        },
+        {
+          "key": "global",
+          "description": "用户表达一般偏好，原话没有限定适用的活动类别",
+          "includes": "未说明发生于日常起居、休闲运动、工作学习、交易手续或出行住宿中的一般偏好",
+          "boundary": "能够从原话可靠识别具体活动类别时不得使用 global；不得仅凭常识补出场景"
+        }
+      ],
+      "display": {
+        "display_name": {
+          "zh": "通用偏好",
+          "en": "General preferences"
+        },
+        "note": {
+          "zh": "跨生活、休闲、工作学习、交易和出行活动的长期用户偏好",
+          "en": "Long-term user preferences across everyday life, leisure, work and study, transactions, and travel."
+        },
+        "subjects": {
+          "physical_item": {
+            "label": {
+              "zh": "实体物品",
+              "en": "Physical items"
+            },
+            "description": {
+              "zh": "用户希望选择的实体物品或物品属性",
+              "en": "The physical items or item attributes a user prefers."
+            }
+          },
+          "information_resource": {
+            "label": {
+              "zh": "信息资源",
+              "en": "Information resources"
+            },
+            "description": {
+              "zh": "用户希望获取、使用或产出的信息资源",
+              "en": "The information, content or digital resources a user prefers to obtain, use or produce."
+            }
+          },
+          "expression": {
+            "label": {
+              "zh": "表达与呈现",
+              "en": "Expression and presentation"
+            },
+            "description": {
+              "zh": "信息的表达与呈现形式",
+              "en": "How a user prefers information to be expressed or presented."
+            }
+          },
+          "action": {
+            "label": {
+              "zh": "行动与执行",
+              "en": "Actions and execution"
+            },
+            "description": {
+              "zh": "用户希望采取、避免的行动或行动的执行方式",
+              "en": "Actions a user prefers to take or avoid, and how they prefer to carry them out."
+            }
+          },
+          "setting": {
+            "label": {
+              "zh": "活动条件",
+              "en": "Activity settings"
+            },
+            "description": {
+              "zh": "活动发生时的时空、物理、人员与社会条件",
+              "en": "The time, place, physical and social conditions a user prefers for an activity."
+            }
+          }
+        },
+        "situations": {
+          "daily_living": {
+            "zh": "日常起居",
+            "en": "Daily living"
+          },
+          "leisure_exercise": {
+            "zh": "休闲运动",
+            "en": "Leisure and exercise"
+          },
+          "work_study": {
+            "zh": "工作学习",
+            "en": "Work and study"
+          },
+          "transactions": {
+            "zh": "交易手续",
+            "en": "Transactions"
+          },
+          "travel": {
+            "zh": "出行住宿",
+            "en": "Travel"
+          },
+          "global": {
+            "zh": "通用偏好",
+            "en": "General preferences"
+          }
+        }
+      }
+    }
+  },
+  "allowed_modes": [
+    "positive",
+    "negative",
+    "relative"
+  ],
+  "deterministic_fields": {
+    "domain": "general",
+    "source_message": "由调用代码逐字复制 current_user_message.content"
+  },
+  "removed_fields": [
+    "subdomain",
+    "preference_value",
+    "comparison_target"
+  ]
+}

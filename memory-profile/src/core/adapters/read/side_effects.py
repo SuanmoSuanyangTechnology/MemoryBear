@@ -26,11 +26,13 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import re
 from collections.abc import Sequence
 from typing import TYPE_CHECKING
 from uuid import UUID, uuid4
 
 from src.common.timing import utcnow_naive
+from src.core.adapters.read.summary_display import sanitize_summary_display
 from src.core.domain.enums import MemorySource
 from src.core.domain.models import CommunityRetrievalTrace, MemoryItem, ReadResult
 from src.core.domain.ports import ReadSideEffectsPort
@@ -58,6 +60,9 @@ logger = logging.getLogger(__name__)
 #: ``RetrieveSearchMode`` literal (``deep``/``normal``/``quick``/``express``/
 #: ``community``). ``recent`` / ``meta`` stay outside the whitelist.
 RETRIEVE_SEARCH_MODES = frozenset({"deep", "normal", "quick", "express", "community"})
+
+#: The modes whose card prefers this read's LLM summary over node aggregation.
+_SUMMARY_SEARCH_MODES = frozenset({"deep", "normal"})
 
 #: The host skips the short-term memo when the answer carries no real summary.
 INSUFFICIENT_INFORMATION_MARKER = "信息不足"
@@ -132,8 +137,12 @@ def build_retrieve_snapshot(
     """Project one read result into a display snapshot (``query`` + ``content``).
 
     Community reads answer from scene evidence, so their card is built from the
-    packed topic scopes; every other mode shows the summarised facts and entity
-    names. Only ``MemorySummary`` and ``ExtractedEntity`` nodes are displayable.
+    packed topic scopes. DEEP/NORMAL reads prefer the LLM summary this read just
+    generated, projected to display text: it is the context the model prepared
+    for the question, and a read that only produced that summary still gets a
+    card. Every other mode, and any summary that is missing or unusable, shows
+    the summarised facts and entity names. Only ``MemorySummary`` and
+    ``ExtractedEntity`` nodes are displayable.
     The best score wins per ``(source, id)`` so a node that appears several times
     under different labels is not lost or double-counted; entities are selected
     and de-duplicated by their normalized name, with at most three of each kind.
@@ -148,6 +157,13 @@ def build_retrieve_snapshot(
             community_topic_scopes(trace), [], language
         )
         return {"query": query, "content": content} if content else None
+
+    if search_mode in _SUMMARY_SEARCH_MODES:
+        # Only this read's own generated summary qualifies; the answer
+        # ``content_str`` may still be the raw fallback text after a failure.
+        summary_content = sanitize_summary_display(getattr(result, "generated_summary", None))
+        if summary_content:
+            return {"query": query, "content": summary_content}
 
     memories = result.memories or []
 
@@ -224,6 +240,15 @@ def _source_value(source: MemorySource | str) -> str:
     return str(source)
 
 
+def _write_error(error: Exception) -> str:
+    """SQLAlchemy exceptions may include the entire record in their message."""
+    driver = getattr(error, "orig", error)
+    state = getattr(driver, "sqlstate", None) or getattr(driver, "pgcode", None)
+    if isinstance(state, str) and re.fullmatch(r"[0-9A-Z]{5}", state):
+        return f"{type(error).__name__} sqlstate={state}"
+    return type(error).__name__
+
+
 class PostgresReadSideEffects(ReadSideEffectsPort):
     """Best-effort short-term memo and display-card writer."""
 
@@ -271,11 +296,11 @@ class PostgresReadSideEffects(ReadSideEffectsPort):
                 search_switch=search_switch,
                 retrieved_content=retrieved_content,
             )
-        except Exception:
+        except Exception as error:
             logger.warning(
-                "short_term upsert failed (read unaffected) end_user=%s",
+                "short_term upsert failed (read unaffected) end_user=%s error=%s",
                 end_user_id,
-                exc_info=True,
+                _write_error(error),
             )
 
     async def enqueue_display(
@@ -319,7 +344,7 @@ class PostgresReadSideEffects(ReadSideEffectsPort):
             )
             if snapshot is None:
                 logger.debug(
-                    "retrieval_display skip read without displayable nodes end_user=%s",
+                    "retrieval_display skip read without displayable content end_user=%s",
                     end_user_id,
                 )
                 return False
@@ -346,11 +371,11 @@ class PostgresReadSideEffects(ReadSideEffectsPort):
             _DISPLAY_WRITE_TASKS.add(task)
             task.add_done_callback(_DISPLAY_WRITE_TASKS.discard)
             return True
-        except Exception:
+        except Exception as error:
             logger.warning(
-                "retrieval_display enqueue failed (read unaffected) end_user=%s",
+                "retrieval_display enqueue failed (read unaffected) end_user=%s error=%s",
                 end_user_id,
-                exc_info=True,
+                _write_error(error),
             )
             return False
 
@@ -361,11 +386,11 @@ class PostgresReadSideEffects(ReadSideEffectsPort):
             inserted = await self._mutations.insert_display_records([record])
         except asyncio.CancelledError:
             raise
-        except Exception:
+        except Exception as error:
             logger.warning(
-                "retrieval_display write failed (card dropped) end_user=%s",
+                "retrieval_display write failed (card dropped) end_user=%s error=%s",
                 record.end_user_id,
-                exc_info=True,
+                _write_error(error),
             )
         else:
             logger.debug(

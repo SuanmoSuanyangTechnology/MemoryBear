@@ -16,6 +16,15 @@ class WriteLock(Protocol):
 
     def release(self) -> None: ...
 
+    def is_valid(self) -> bool:
+        """Whether the lock is still held.
+
+        A fair lock with auto-renewal can lose its lease while the caller works;
+        a critical section that must exclude delete/merge has to re-check this
+        before committing its write.
+        """
+        ...
+
 
 class InflightLock(Protocol):
     def acquire(self, end_user_id: str, token: str) -> bool: ...

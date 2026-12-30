@@ -10,6 +10,7 @@ from sqlalchemy.orm import Session
 from app.core.utils.datetime_utils import to_iso_z, utcnow_naive
 from app.core.config import settings
 from app.core.error_codes import BizCode
+from app.services.app_version import advance_version, commit_snapshot
 from app.core.exceptions import BusinessException, ResourceNotFoundException
 from app.models import AgentConfig, MultiAgentConfig
 from app.models.app_model import App, AppType
@@ -356,6 +357,7 @@ class AppDslService:
         tenant_id: uuid.UUID,
         user_id: uuid.UUID,
         app_id: Optional[uuid.UUID] = None,
+        config_version: int | None = None,
     ) -> tuple[App, list[str]]:
         """解析 DSL，创建或覆盖应用配置，返回 (app, warnings)。
         app_id 不为空时：校验类型一致后覆盖配置；为空时创建新应用。
@@ -369,7 +371,9 @@ class AppDslService:
         now = utcnow_naive()
 
         if app_id is not None:
-            return self._overwrite_dsl(dsl, app_id, app_type, workspace_id, tenant_id, warnings, now)
+            if config_version is None:
+                raise BusinessException("缺少 config_version，请刷新后再导入", BizCode.INVALID_PARAMETER)
+            return self._overwrite_dsl(dsl, app_id, app_type, workspace_id, tenant_id, warnings, now, config_version)
 
         new_app = App(
             id=uuid.uuid4(),
@@ -405,6 +409,7 @@ class AppDslService:
         tenant_id: uuid.UUID,
         warnings: list,
         now: datetime.datetime,
+        config_version: int,
     ) -> tuple[App, list[str]]:
         """覆盖已有应用的配置，类型不一致时抛出异常"""
         app = self.db.query(App).filter(
@@ -420,11 +425,9 @@ class AppDslService:
                 BizCode.BAD_REQUEST
             )
 
+        version = advance_version(self.db, app_id, config_version)
         self._write_config(app_id, app_type, dsl, workspace_id, tenant_id, warnings, now, create=False)
-
-        self.db.commit()
-        self.db.refresh(app)
-        return app, warnings
+        return commit_snapshot(self.db, app, version), warnings
 
     def _write_config(
         self,

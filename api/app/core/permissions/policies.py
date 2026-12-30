@@ -3,7 +3,7 @@ Permission policies for access control.
 
 Defines various policy classes that implement different permission rules:
 - SuperuserPolicy: Superusers can perform any action
-- OwnerPolicy: Resource owners can perform any action on their resources
+- OwnerPolicy: Ownership grants access except on users and workspaces
 - TenantPolicy: Users in the same tenant can access public resources
 - RoleBasedPolicy: Permission based on user roles
 - WorkspaceMemberPolicy: Workspace members can access workspace resources
@@ -41,9 +41,11 @@ class SuperuserPolicy(PermissionPolicy):
 
 
 class OwnerPolicy(PermissionPolicy):
-    """Resource owners can perform any action on their own resources."""
+    """Users and workspaces use dedicated policies instead of ownership."""
     
     def can_perform(self, subject: Subject, action: Action, resource: Resource) -> bool:
+        if resource.type in (ResourceType.USER, ResourceType.WORKSPACE):
+            return False
         return subject.id == resource.owner_id
 
 
@@ -93,7 +95,7 @@ class WorkspaceMemberPolicy(PermissionPolicy):
     """
     
     def __init__(self, allowed_actions: Set[Action] = None):
-        self.allowed_actions = allowed_actions or {Action.READ, Action.UPDATE}
+        self.allowed_actions = allowed_actions or {Action.READ, Action.MANAGE}
     
     def can_perform(self, subject: Subject, action: Action, resource: Resource) -> bool:
         if resource.type != ResourceType.WORKSPACE:
