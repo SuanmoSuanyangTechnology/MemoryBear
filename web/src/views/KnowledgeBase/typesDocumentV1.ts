@@ -1,4 +1,32 @@
 /** Knowledge base document v1 API types (mapping to "Design docs / API docs / Knowledge base docs") */
+import type {
+  ProcessingStageStatus,
+  ProcessingState,
+} from './typesDocumentTraceV1';
+
+export type {
+  DocumentBatchFailureCode,
+  DocumentStageCode,
+  DocumentStatus,
+  DocumentTaskStatus,
+  DocumentTraceStatus,
+  KnowledgeShareStatusBody,
+  KnowledgeShareStatusResult,
+  PostprocessStates,
+  ProcessingStageStatus,
+  ProcessingState,
+  TraceFaqBatchDetail,
+  TraceObservation,
+  TracePostprocessDetails,
+  TraceStage,
+  TraceStageChild,
+  TraceWikiPageDetail,
+  V1DocumentBatchDeleteBody,
+  V1DocumentBatchFailure,
+  V1DocumentBatchMoveBody,
+  V1DocumentBatchResult,
+  V1DocumentTrace,
+} from './typesDocumentTraceV1';
 
 export type DocumentLayout = 'plain' | 'mineru' | 'textln';
 export type DocumentChunkingMethod = 'default' | 'custom' | 'parent_child';
@@ -202,6 +230,12 @@ export interface V1DocumentsItem {
    * Number of associated readable Wiki pages. Returned only when include_wiki_count=true on the admin side; 0 when there are no associated pages.
    */
   wiki_count?: number;
+  /**
+   * Latest processing stage summary; null when there is no processing round. Old responses may omit it.
+   */
+  processing_state?: ProcessingState | null;
+  /** Original file directory; returned by document detail, null when the relation is missing. */
+  file_folder?: { id: string; name: string | null } | null;
 }
 
 export interface V1DocumentCreate {
@@ -210,9 +244,10 @@ export interface V1DocumentCreate {
   processing_configuration?: DocumentProcessingWrite;
 }
 
-export interface V1DocumentPatch {
-  processing_configuration: DocumentProcessingWrite;
-}
+/** PATCH /documents/v1/{document_id}: either `status` (enable/disable) or `processing_configuration` (config merge), mutually exclusive. */
+export type V1DocumentPatch =
+  | { status: 0 | 1; processing_configuration?: never }
+  | { processing_configuration: DocumentProcessingWrite; status?: never };
 
 export interface V1DocumentListQuery {
   /**
@@ -240,13 +275,29 @@ export interface V1DocumentListQuery {
    */
   pagesize?: number;
   /**
-   * Parent folder ID; omit to not restrict folders.
+   * Parent folder ID: omit to query the whole library, pass a folder ID for direct documents, pass kb_id for the root only.
    */
   parent_id?: string;
   /**
    * Whether to include the number of Wiki pages associated with each document. Defaults to false; wiki_count is returned only when true is passed on the admin side, 0 when there are no associated pages; the public API accepts but ignores this flag and does not return counts.
    */
   include_wiki_count?: boolean;
+  /**
+   * Comma-separated file type filters: pdf,word,markdown,excel,ppt,text,image,other.
+   */
+  file_types?: string;
+  /**
+   * Comma-separated parsing status filters: cancelled,failed,ready,waiting,processing.
+   */
+  parse_statuses?: string;
+  /**
+   * Comma-separated source filters: space,website,third_party.
+   */
+  sources?: string;
+  /** Created-at range start (inclusive), Unix milliseconds. */
+  created_at_start?: number;
+  /** Created-at range end (exclusive), Unix milliseconds. */
+  created_at_end?: number;
 }
 
 export interface V1DocumentPagination {
@@ -345,9 +396,23 @@ export interface V1ChunkDeleteResult {
 export const isQaDocument = (doc?: V1DocumentsItem | null): boolean =>
   Boolean(doc && (doc.parser_id === 'qa' || doc.processing_configuration?.parsing?.document_kind === 'qa'));
 
-/** Whether the document is still queued/parsing (exclude completed progress=1 and failed negative progress). */
-export const isDocumentParsing = (doc?: Pick<V1DocumentsItem, 'progress' | 'run'> | null): boolean => {
-  if (!doc || typeof doc.progress !== 'number') return false;
+/** Whether the document is still queued/parsing (prefer processing_state; fall back to legacy run/progress). */
+export const isDocumentParsing = (
+  doc?: Pick<V1DocumentsItem, 'progress' | 'run' | 'processing_state'> | null,
+): boolean => {
+  if (!doc) return false;
+  const state = doc.processing_state;
+  if (state?.document_status) {
+    return state.document_status === 'pending' || state.document_status === 'processing' || state.document_status === 'finalizing';
+  }
+  if (typeof doc.progress !== 'number') return false;
   if (doc.progress < 0 || doc.progress >= 1) return false;
   return doc.run === 1 || doc.progress > 0;
+};
+
+/** Whether any postprocess sub-item is still pending/running/retry_wait. */
+export const hasRunningPostprocess = (states?: ProcessingState['postprocess_states'] | null): boolean => {
+  if (!states) return false;
+  return Object.values(states).some((status: ProcessingStageStatus | undefined) =>
+    status === 'pending' || status === 'running' || status === 'retry_wait');
 };

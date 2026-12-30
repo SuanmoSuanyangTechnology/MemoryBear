@@ -6,7 +6,7 @@ import type { ShareModalRef, SpaceItem} from '@/views/KnowledgeBase/types';
 import type { V1KnowledgeListItem } from '@/views/KnowledgeBase/typesV1'
 import RbModal from '@/components/RbModal'
 import kbIcon from '@/assets/images/knowledgeBase/knowledge-management.png';
-import { updateKnowledgeBase, getWorkspaceAuthorizationList } from '@/api/knowledgeBase';
+import { getWorkspaceAuthorizationList, patchKnowledgeShareStatus } from '@/api/knowledgeBase';
 import { NoData } from './noData';
 import type { ShareSpaceModalRef } from '@/views/KnowledgeBase/types';
 import { formatDateTime } from '@/utils/format';
@@ -20,6 +20,7 @@ const ShareModal = forwardRef<ShareModalRef>((_props, ref) => {
   const { message: messageApi } = App.useApp()
   const [visible, setVisible] = useState(false);
   const [loading, setLoading] = useState(false)
+  const [switchingId, setSwitchingId] = useState('');
 
   const [kbId, setKbId] = useState<string>('');
   const [knowledgeBase, setKnowledgeBase] = useState<V1KnowledgeListItem | null>(null);
@@ -34,6 +35,7 @@ const ShareModal = forwardRef<ShareModalRef>((_props, ref) => {
   const handleOpen = (kb_id?: string,knowledgeBase?: V1KnowledgeListItem | null) => {
     setKbId(kb_id ?? '');
     setKnowledgeBase(knowledgeBase ?? null);
+    setSwitchingId('');
     setVisible(true);
     getShareSpaceList(kb_id || '')
   };
@@ -44,6 +46,10 @@ const ShareModal = forwardRef<ShareModalRef>((_props, ref) => {
 
   const handleShare = async() => {
     if (!knowledgeBase) return
+    if (!hasAction('business.knowledge:share')) {
+      messageApi.warning(t('common.permissionDenied'));
+      return;
+    }
     setLoading(true);
     try {
       const workspaceIds = spaceList
@@ -60,22 +66,26 @@ const ShareModal = forwardRef<ShareModalRef>((_props, ref) => {
       setLoading(false);
     }
   }
-  const handleChange = (checked: boolean, item: any) => {
-    // Toggle shared knowledge base status
-    console.log('Switch changed:', checked, item);
-    updateKnowledgeBase(item.target_kb?.id, {
-      status: checked ? 1 : 2
-    }).then(() => {
-      if(checked){
-        messageApi.success(t('knowledgeBase.shareSuccess'));
-      }else{
-        messageApi.success(t('knowledgeBase.stopShareSuccess'));
-      }
-      
-      getShareSpaceList(kbId);
-    }).catch(() => {
-      messageApi.error(t('knowledgeBase.shareFailed'));
-    })
+  const handleChange = (checked: boolean, item: SpaceItem) => {
+    // target_kb_id is the shared result KB reference ID, not the source KB or share record ID.
+    const targetKbId = item.target_kb_id ?? item.target_kb?.id;
+    if (!targetKbId || switchingId) return;
+    if (!hasAction(checked ? 'business.knowledge:share' : 'business.knowledge:unshare')) {
+      messageApi.warning(t('common.permissionDenied'));
+      return;
+    }
+    setSwitchingId(targetKbId);
+    patchKnowledgeShareStatus(targetKbId, checked ? 1 : 2)
+      .then(() => {
+        messageApi.success(t(checked ? 'knowledgeBase.shareSuccess' : 'knowledgeBase.stopShareSuccess'));
+        return getShareSpaceList(kbId);
+      })
+      .catch(() => {
+        messageApi.error(t('knowledgeBase.shareFailed'));
+      })
+      .finally(() => {
+        setSwitchingId('');
+      });
   }
 
   // Expose methods to parent component
@@ -93,6 +103,7 @@ const ShareModal = forwardRef<ShareModalRef>((_props, ref) => {
       onCancel={handleClose}
       okText={t('knowledgeBase.share')}
       onOk={handleShare}
+      okButtonProps={{ disabled: !hasAction('business.knowledge:share') }}
       confirmLoading={loading}
     >
         <Flex vertical className='rb:text-left'>
@@ -118,7 +129,18 @@ const ShareModal = forwardRef<ShareModalRef>((_props, ref) => {
                       </Flex>
                   </Flex>
                   <div>
-                    <Switch checkedChildren={t('common.enable')} unCheckedChildren={t('common.disable')} defaultChecked={item.target_kb?.status === 1} disabled={!hasAction('business.knowledge:unshare')} onChange={(checked) => handleChange(checked, item)} />
+                    <Switch
+                      checkedChildren={t('common.enable')}
+                      unCheckedChildren={t('common.disable')}
+                      checked={item.target_kb?.status === 1}
+                      loading={switchingId === (item.target_kb_id ?? item.target_kb?.id)}
+                      disabled={
+                        !(item.target_kb_id ?? item.target_kb?.id)
+                        || !hasAction(item.target_kb?.status === 1 ? 'business.knowledge:unshare' : 'business.knowledge:share')
+                        || Boolean(switchingId)
+                      }
+                      onChange={(checked) => handleChange(checked, item)}
+                    />
                   </div>
                 </Flex>
               ))}

@@ -152,7 +152,7 @@ export const usePrivateKnowledgeBasePage = () => {
   }, []);
 
   const refreshDirectoryTree = useCallback(async () => {
-    await fetchKnowledgeBaseDetail();
+    await fetchKnowledgeBaseDetail(undefined, true);
     await new Promise((resolve) => setTimeout(resolve, 300));
     refreshFolderTree();
   }, [fetchKnowledgeBaseDetail, refreshFolderTree]);
