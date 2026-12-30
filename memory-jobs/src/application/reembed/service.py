@@ -431,42 +431,61 @@ class ReembedService:
             is_rag = (
                 str(snapshot.storage_type or "").strip().lower() == "rag"
             )
-            started = self._jobs.start_job_running(job_id)
+            if not self._jobs.start_job_running(job_id):
+                # The job became terminal (or vanished) between the snapshot
+                # and the guarded transition; another worker owns its final
+                # state. Do not aggregate counters or finalize it here.
+                self._state.clear_job_heartbeat(job_id)
+                logger.info(
+                    "[MemoryReembed] fan-out skipped: job=%s no longer active",
+                    job_id,
+                )
+                return ReembedTaskResult(
+                    {"status": "SKIPPED", "reason": "job_not_active",
+                     "job_id": job_id,
+                     "elapsed_time": time.time() - start_time}
+                )
             active_end_users = 0
             with_nodes = 0
             dispatched = 0
             try:
-                if started:
-                    after_end_user_id: str | None = None
-                    while True:
-                        page = self._jobs.active_end_user_page(
-                            snapshot.workspace_id,
-                            after_end_user_id=after_end_user_id,
-                            limit=REEMBED_FANOUT_PAGE_SIZE,
-                        )
-                        if not page:
-                            break
-                        active_end_users += len(page)
-                        after_end_user_id = page[-1]
-                        # Keep the heartbeat fresh while a large workspace is
-                        # scanned page by page.
-                        self._state.touch_job_heartbeat(job_id)
+                after_end_user_id: str | None = None
+                while True:
+                    page = self._jobs.active_end_user_page(
+                        snapshot.workspace_id,
+                        after_end_user_id=after_end_user_id,
+                        limit=REEMBED_FANOUT_PAGE_SIZE,
+                    )
+                    if not page:
+                        break
+                    active_end_users += len(page)
+                    after_end_user_id = page[-1]
+                    # Keep the heartbeat fresh while a large workspace is
+                    # scanned page by page; the touch happens before the
+                    # potentially slow inventory call.
+                    self._state.touch_job_heartbeat(job_id)
 
-                        if is_rag:
-                            counts = self._rag.inventory_end_users(page)
-                        else:
-                            counts = self._nodes.inventory_end_users(page)
-                        page_counts = {
-                            user_id: total
-                            for user_id, total in counts.items()
-                            if total > 0
-                        }
-                        del counts
-                        if page_counts:
-                            self._jobs.ensure_job_users(job_id, page_counts)
-                            with_nodes += len(page_counts)
-                        if len(page) < REEMBED_FANOUT_PAGE_SIZE:
-                            break
+                    if is_rag:
+                        counts = self._rag.inventory_end_users(page)
+                    else:
+                        counts = self._nodes.inventory_end_users(page)
+                    page_counts = {
+                        user_id: total
+                        for user_id, total in counts.items()
+                        if total > 0
+                    }
+                    # Release the full page inventory before the insert
+                    # allocates its per-row parameter dictionaries.
+                    del counts
+                    if page_counts:
+                        self._jobs.ensure_job_users(job_id, page_counts)
+                        # Count users encountered with nodes, not newly
+                        # inserted rows: on a re-dispatch every row already
+                        # exists (insert returns 0) yet still needs dispatch.
+                        with_nodes += len(page_counts)
+                    if len(page) < REEMBED_FANOUT_PAGE_SIZE:
+                        # A short page is the tail of the workspace scan.
+                        break
 
                 if not with_nodes:
                     self._state.clear_job_heartbeat(job_id)
@@ -521,6 +540,10 @@ class ReembedService:
                     if not pending:
                         break
                     after_dispatched_id = pending[-1]
+                    # ``dispatched`` keeps its historical meaning: attempted
+                    # publishes, including failures (a subset counted below).
+                    # Failed rows stay claimable and are left to the next
+                    # reconcile pass, not retried inside this cursor walk.
                     dispatched += len(pending)
                     for end_user_id in pending:
                         if (
@@ -535,7 +558,7 @@ class ReembedService:
                 if failed_dispatches:
                     logger.error(
                         "[MemoryReembed] fan-out dispatch failures: job=%s "
-                        "failed=%s/%s",
+                        "failed=%s attempted=%s",
                         job_id,
                         failed_dispatches,
                         dispatched,

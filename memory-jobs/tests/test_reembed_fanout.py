@@ -355,13 +355,14 @@ def test_fanout_skips_all_reads_when_job_is_no_longer_active(monkeypatch):
 
     result = service.run_job(job_id, "owner-1")
 
-    assert result.values["status"] == "NOTHING_TO_DO"
+    assert result.values["status"] == "SKIPPED"
+    assert result.values["reason"] == "job_not_active"
     assert jobs.active_page_calls == []
     assert nodes.pages == []
     assert jobs.ensure_calls == []
     assert jobs.claimable_page_calls == []
-    assert jobs.refresh_calls == 1
-    assert jobs.finalize_calls == [{"allow_empty": True}]
+    assert jobs.refresh_calls == 0
+    assert jobs.finalize_calls == []
     assert publisher.published == []
     assert state.clears >= 1
     assert state.released == [(job_id, "owner-1")]

@@ -221,6 +221,7 @@ class PostgresReembedJobStore(ReembedJobStore):
         after_end_user_id: str | None,
         limit: int,
     ) -> list[str]:
+        """Keyset page over claimable job users ordered by end_user_id."""
         job_uuid = _as_uuid(job_id)
         if job_uuid is None or limit <= 0:
             return []
@@ -318,6 +319,7 @@ class PostgresReembedJobStore(ReembedJobStore):
         after_end_user_id: str | None,
         limit: int,
     ) -> list[str]:
+        """Keyset page over active end_users ordered by primary key id."""
         if limit <= 0:
             return []
         stmt = select(EndUser.id).where(

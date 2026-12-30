@@ -47,12 +47,12 @@
 
 `run_job` 的扇出改为三段流水线，均在现有 `claim_job` 归属与心跳/清理框架内：
 
-1. **启动**：调用 `start_job_running(job_id)`。返回 `False` 时不读取任何页，与原先空用户集合一样走 `NOTHING_TO_DO` 分支。
+1. **启动**：调用 `start_job_running(job_id)`。返回 `False` 表示任务已不在活跃状态（快照之后被其他 worker 收尾或删除）：清理心跳、记录跳过日志并直接返回 `SKIPPED`（`reason=job_not_active`），不读取用户页、不刷新计数、不执行终止收尾，也不竞争终态写入。
 2. **分页 inventory + 写入**：以 `after_end_user_id=None` 开始循环：
    - 读取一页活跃用户；空页结束，满页继续，短页结束。
    - 每页调用 `state.touch_job_heartbeat(job_id)` 续期，避免长扇出期间被 reconciler 误判。
    - 对该页调用对应存储（RAG 用 `rag_store`，图存储用 `node_store`）的 `inventory_end_users(page)`，过滤出 `total > 0` 的 `page_counts`，随即释放原始 `counts`。
-   - 若 `page_counts` 非空，调用 `ensure_job_users(job_id, page_counts)` 写入该页；累计 `with_nodes` 用于日志与返回结果，累计 `active_end_users` 用于日志。
+   - 若 `page_counts` 非空，调用 `ensure_job_users(job_id, page_counts)` 写入该页；`with_nodes` 累计的是扫描到的“有节点用户数”（不取 INSERT 返回值：重派发时行已存在导致插入数为 0，但这些用户仍需要派发），同时用于日志与返回结果；`active_end_users` 用于日志。
    - 循环变量只保留当前页与游标，不保留历史页。
 3. **计数、派发与收尾**：
    - 若 `with_nodes == 0`：清理心跳、`refresh_job_counters`、`_finalize_job_if_complete(allow_empty=True)`，返回 `NOTHING_TO_DO`（与现行为一致）。
@@ -61,7 +61,7 @@
    - 存在派发失败时保持原行为：记录错误并 `clear_job_heartbeat`，让 reconciler 重新扫描。
    - 返回 `DISPATCHED`、`total_end_users=with_nodes`、`dispatched=尝试派发总数`。
 
-整个第 2、3 段包裹在现有 try/except 中：任何异常记录 `fan-out failed`、清理心跳并向上抛出，最终 `finally` 释放 job claim。
+启动成功后的第 2、3 段包裹在 try/except 中：任何异常记录 `fan-out failed`、清理心跳并向上抛出，最终 `finally` 释放 job claim。
 
 ### 4. 一致性与失败恢复
 
@@ -81,4 +81,5 @@
 - 最终 `claimable_end_users_page` 多页派发、逐用户 publish、返回计数正确；
 - 全部页无节点时走 `NOTHING_TO_DO` 且不派发；
 - 派发失败时清理心跳并仍继续派发其余用户；
-- `start_job_running` 返回 `False` 时不读取用户页。
+- `start_job_running` 返回 `False` 时提前返回 `SKIPPED`，不读取用户页、不刷新计数且不执行收尾；
+- 派发失败项不会在同一次游标遍历中重试，留给 reconciler 兜底。
