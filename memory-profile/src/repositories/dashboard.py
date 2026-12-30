@@ -25,16 +25,14 @@ class DashboardRepository:
     def __init__(self, postgres: PostgresManager) -> None:
         self.postgres = postgres
 
-    async def end_users(
+    def _end_user_filters(
         self,
         workspace_id: UUID,
-        page: int,
-        pagesize: int,
         keyword: str | None,
         label: str | None,
         rag_counts: dict[str, int] | None,
         include_privacy_mode: bool = True,
-    ) -> tuple[list[dict[str, Any]], int]:
+    ):
         filters = list(active_users_in_workspace(workspace_id))
         if not include_privacy_mode:
             filters.append(EndUser.is_privacy_mode.is_(False))
@@ -42,8 +40,6 @@ class DashboardRepository:
             filters.append(EndUser.memory_count > 0)
         else:
             memory_ids = [UUID(uid) for uid, count in rag_counts.items() if count > 0]
-            if not memory_ids:
-                return [], 0
             if len(memory_ids) > 30000:
                 raise ValueError("workspace has more than 30000 RAG hosts")
             filters.append(EndUser.id.in_(memory_ids))
@@ -56,6 +52,34 @@ class DashboardRepository:
             filters.append(
                 or_(EndUser.other_name.ilike(pattern), cast(EndUser.id, String).ilike(pattern))
             )
+        return filters
+
+    async def candidate_ids(self, **criteria) -> list[UUID]:
+        stmt = (
+            select(EndUser.id)
+            .where(*self._end_user_filters(**criteria))
+            .order_by(EndUser.created_at.desc().nullslast(), EndUser.id.desc())
+        )
+        async with self.postgres.session() as session:
+            return list((await session.scalars(stmt)).all())
+
+    async def end_users(
+        self,
+        workspace_id: UUID,
+        page: int,
+        pagesize: int,
+        keyword: str | None,
+        label: str | None,
+        rag_counts: dict[str, int] | None,
+        include_privacy_mode: bool = True,
+        *,
+        sort: str = "default",
+        descending: bool = False,
+        page_ids: list[UUID] | None = None,
+    ) -> tuple[list[dict[str, Any]], int]:
+        filters = self._end_user_filters(
+            workspace_id, keyword, label, rag_counts, include_privacy_mode
+        )
         base = (
             select(
                 EndUser.id,
@@ -73,13 +97,27 @@ class DashboardRepository:
             .where(*filters)
         )
         async with self.postgres.session() as session:
+            if page_ids is not None:
+                result = await session.execute(base.where(EndUser.id.in_(page_ids)))
+                by_id = {row["id"]: dict(row) for row in result.mappings()}
+                return [by_id[uid] for uid in page_ids if uid in by_id], len(by_id)
+
+            ordering = [EndUser.created_at.desc().nullslast(), EndUser.id.desc()]
+            if sort == "name":
+                name = func.coalesce(
+                    func.nullif(EndUser.other_name, ""), cast(EndUser.id, String)
+                ).collate("zh-Hans-CN-x-icu")
+                ordering.insert(0, name.desc() if descending else name.asc())
+            elif sort == "total":
+                count = EndUser.memory_count
+                ordering.insert(0, count.desc() if descending else count.asc())
             total = int(
                 (await session.scalar(select(func.count()).select_from(base.subquery()))) or 0
             )
             rows = (
                 (
                     await session.execute(
-                        base.order_by(EndUser.created_at.desc().nullslast(), EndUser.id.desc())
+                        base.order_by(*ordering)
                         .offset((page - 1) * pagesize)
                         .limit(pagesize)
                     )

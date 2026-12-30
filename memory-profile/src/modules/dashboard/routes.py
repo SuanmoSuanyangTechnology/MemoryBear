@@ -70,9 +70,12 @@ async def end_users(
     label: str | None = None,
     workspace_id: UUID | None = None,
     include_privacy_mode: bool = True,
+    sort: Literal["default", "total", "usage", "name"] = "default",
+    order: Literal["asc", "desc"] | None = None,
 ):
     response = await _handler(request).dispatch(
-        "end_users", context, page, pagesize, keyword, label, workspace_id, include_privacy_mode
+        "end_users", context, page, pagesize, keyword, label, workspace_id, include_privacy_mode,
+        sort, order,
     )
     if isinstance(response, ApiResponse) and response.data["items"]:
         end_user_ids = list(dict.fromkeys(item["end_user_id"] for item in response.data["items"]))
