@@ -712,6 +712,8 @@
       },
       "errors": {
         "save_failed": "模型配置保存失败（{count} 项）：{reasons}",
+        "probe_target": "{slot}「{model_name}」",
+        "save_connectivity_failed": "模型配置保存失败：{models}连通性校验失败，请检查模型配置或更换模型。",
         "not_configured": "{slot}未配置，请选择一个可用模型",
         "not_found": "{slot}选择的模型不存在（模型ID: {model_id}）",
         "inactive": "{slot}「{model_name}」已被禁用，请先在模型管理中启用",
