@@ -184,6 +184,24 @@ async def get_share(
     return share
 
 
+async def update_share_status(
+    db: AsyncSession,
+    target_kb_id: uuid.UUID,
+    status: int,
+    principal: Principal,
+) -> None:
+    share = await share_repository.get_knowledgeshare_by_target_kb_id_in_source_workspace_async(
+        db, target_kb_id, principal.workspace_id,
+    )
+    if share is None or share.target_workspace_id == principal.workspace_id:
+        raise _not_found("KB_KNOWLEDGE_SHARE_NOT_FOUND")
+    if not await share_repository.share_workspaces_available(db, share, principal.tenant_id):
+        raise _not_found("KB_KNOWLEDGE_SHARE_NOT_FOUND")
+    if not await share_repository.update_reference_status(db, share, status):
+        raise KnowledgeError.from_code("KB_SHARE_REFERENCE_UNAVAILABLE")
+    await db.commit()
+
+
 async def delete_share(
     db: AsyncSession,
     share_id: uuid.UUID,

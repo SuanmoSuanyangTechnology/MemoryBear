@@ -4,6 +4,8 @@ import re
 from collections.abc import Iterable
 from datetime import timedelta, timezone
 
+from error_core.messages import code_catalog
+
 from .datetime_utils import utcnow
 
 _DISPLAY_ZONE = timezone(timedelta(hours=8), name="北京时间")
@@ -22,6 +24,19 @@ def _message_text(entry: str) -> str:
     """只比较正文，兼容滚动更新期间已有的后置时间记录。"""
     prefix = _TIME_PREFIX.match(entry)
     return entry[prefix.end():] if prefix else _LEGACY_SUFFIX.sub("", entry)
+
+
+def localize_dispatch_progress(message: str | None, locale: str) -> str | None:
+    """Translate only stored dispatch keys, preserving timestamps and later progress."""
+    if not message or "KB_TASK_DISPATCH_" not in message:
+        return message
+    catalog = code_catalog(locale)
+    lines = message.splitlines()
+    for index, line in enumerate(lines):
+        code = _message_text(line)
+        if code in {"KB_TASK_DISPATCH_FAILED", "KB_TASK_DISPATCH_UNKNOWN"}:
+            lines[index] = line.replace(code, catalog[code], 1)
+    return "\n".join(lines)
 
 
 def without_graph_notices(message: str | None) -> str | None:

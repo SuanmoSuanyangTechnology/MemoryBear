@@ -19,7 +19,9 @@ from ...errors import KnowledgeError
 from ...infrastructure.streaming import ClosingStreamingResponse
 from ...services import document as document_service
 from ...services import file as file_service
+from ...services import knowledge as knowledge_service
 from ...services.chunk_policy import confirm_pending_document
+from ...services.document_v1 import restore_index_status
 from ...services.knowledge_file_storage import KnowledgeFileStorage
 from ...services.knowledge_metadata import KnowledgeMetadataService
 from ...tasks.dispatch import TaskDispatcher
@@ -31,6 +33,7 @@ from ..dependencies import (
     get_source,
     is_manager_request,
 )
+from ..error_handlers import request_locale
 from ..permission_dependencies import (
     KNOWLEDGE_READ,
     require_knowledge_action,
@@ -96,7 +99,7 @@ async def get_documents(
     async with runtime.database.async_session() as db:
         total, items = await document_service.list_documents(
             db,
-            kb_id,
+            await knowledge_service.get_knowledge(db, kb_id, principal),
             principal,
             parent_id=parent_id,
             page=page,
@@ -106,6 +109,7 @@ async def get_documents(
             keywords=keywords,
             document_ids=document_ids,
             include_wiki_count=include_wiki_count and is_manager_request(request),
+            project=partial(document_service.document_to_data, locale=request_locale(request)),
         )
     return _success(
         request,
@@ -135,7 +139,7 @@ async def create_document(
 ) -> SuccessEnvelope[dict[str, Any]]:
     async with runtime.database.async_session() as db:
         document = await document_service.create_document(db, create_data, principal)
-        data = document_service.document_to_data(document)
+        data = document_service.document_to_data(document, locale=request_locale(request))
     return _success(
         request,
         data,
@@ -158,7 +162,10 @@ async def get_document(
         document = await document_service.get_document(db, document_id, principal)
         if document is None:
             raise document_service._not_found()
-        data = await document_service.document_detail_data(db, document, principal)
+        data = await document_service.document_detail_data(
+            db, document, principal,
+            project=partial(document_service.document_to_data, locale=request_locale(request)),
+        )
     return _success(
         request,
         data,
@@ -185,18 +192,27 @@ async def update_document(
             update_data,
             principal,
         )
+    indexed = 0
     if plan.status_changed:
-        await document_service.change_document_status(
+        indexed = await document_service.change_document_status(
             runtime,
             plan.knowledge_id,
             plan.document_id,
             int(plan.update_fields["status"]),
         )
     async with runtime.database.async_session() as db:
-        document, wiki_pages, wiki_delivery, graph_config = (
-            await document_service.apply_document_update(db, plan, principal)
+        try:
+            document, wiki_pages, wiki_delivery, graph_config = (
+                await document_service.apply_document_update(db, plan, principal)
+            )
+        except document_service.DocumentLockConflict:
+            if indexed:
+                await restore_index_status(runtime, plan.knowledge_id, document_id)
+            raise
+        data = await document_service.document_detail_data(
+            db, document, principal,
+            project=partial(document_service.document_to_data, locale=request_locale(request)),
         )
-        data = await document_service.document_detail_data(db, document, principal)
     from ...services.wiki.execution import publish_map, publish_pages
 
     await asyncio.to_thread(publish_pages, runtime, plan.knowledge_id, wiki_pages)

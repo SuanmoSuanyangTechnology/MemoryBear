@@ -7,8 +7,10 @@ import logging
 import re
 import uuid
 from datetime import timedelta
+from typing import Any
 
 from sqlalchemy import case, or_, select, update
+from sqlalchemy.orm import Session
 
 from ..application.runtime import ProcessRuntime
 from ..errors import KnowledgeError
@@ -21,6 +23,7 @@ from ..tasks.dispatch import TaskDispatcher
 from ..utils.datetime_utils import utcnow_naive
 from . import document as documents
 from .chunk_indexing import physical_id
+from .document_batch import write_groups
 from .knowledge_file_storage import KnowledgeFileStorage
 
 logger = logging.getLogger(__name__)
@@ -28,21 +31,54 @@ LEASE_SECONDS = 300
 PAGE_SIZE = 500
 
 
-def request_deletion(db, kb_id: uuid.UUID, doc_id: uuid.UUID) -> None:
+def _withdrawal_values() -> dict[str, Any]:
+    # 不能调用逐行撤销分块的 cancel_batch。整篇由删除标记立即撤下。
+    return {
+        "chunks_delete_requested_at": utcnow_naive(),
+        "run": 2,
+        "active_batch_id": None,
+        "active_batch_mode": None,
+        "active_batch_sealed_at": None,
+        "active_batch_handoffs": [],
+        "pending_handoffs": [],
+        "chunks_handoff_retry_at": None,
+    }
+
+
+def request_deletions(
+    db: Session, kb_id: uuid.UUID, document_ids: list[uuid.UUID],
+) -> dict[uuid.UUID, str]:
+    """Withdraw available documents and register cleanup together. Skip busy rows."""
+    live = list(db.scalars(
+        select(Document.id).where(
+            Document.kb_id == kb_id, Document.id.in_(document_ids),
+            Document.chunks_delete_requested_at.is_(None),
+        ).with_for_update(key_share=True, skip_locked=True)
+    ))
+    failures = dict.fromkeys(set(document_ids).difference(live), "KB_DOCUMENT_UNAVAILABLE")
+
+    def register(ids: list[uuid.UUID]) -> None:
+        db.execute(
+            update(Document).where(Document.kb_id == kb_id, Document.id.in_(ids))
+            .values(**_withdrawal_values())
+        )
+        db.add_all(
+            ChunkCleanup(document_id=doc_id, knowledge_id=kb_id, stage="pending")
+            for doc_id in ids
+        )
+
+    failed = write_groups(db, live, register)
+    failures.update(dict.fromkeys(failed, "KB_DOCUMENT_DELETE_FAILED"))
+    return failures
+
+
+def request_deletion(db: Session, kb_id: uuid.UUID, doc_id: uuid.UUID) -> None:
     document = document_for_update(db, doc_id, kb_id)
     if document is None:
         return
-    now = utcnow_naive()
     if document.chunks_delete_requested_at is None:
-        document.chunks_delete_requested_at = now
-        document.run = 2
-        # 不能调用逐行撤销分块的 cancel_batch。整篇由删除标记立即撤下。
-        document.active_batch_id = None
-        document.active_batch_mode = None
-        document.active_batch_sealed_at = None
-        document.active_batch_handoffs = []
-        document.pending_handoffs = []
-        document.chunks_handoff_retry_at = None
+        for name, value in _withdrawal_values().items():
+            setattr(document, name, value)
     job = db.get(ChunkCleanup, doc_id, with_for_update=True)
     if job is None:
         db.add(ChunkCleanup(document_id=doc_id, knowledge_id=kb_id, stage="pending"))

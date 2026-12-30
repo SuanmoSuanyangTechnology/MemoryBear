@@ -1,8 +1,10 @@
 """Validate folder creation and structural edits in their write transaction."""
 
 from collections import defaultdict
+from uuid import UUID
 
 from sqlalchemy import literal, or_, select, text
+from sqlalchemy.orm import Session
 
 from ..errors import KnowledgeError
 from ..models.owned import File, Knowledge
@@ -24,17 +26,37 @@ def validate_file_hierarchy(db, kb_id, values, max_depth, file_id=None):
     )
 
 
+def _lock_hierarchy(db: Session, tree_kind: str, root_id: UUID) -> None:
+    # Both services use the same lock key. It is held until commit or rollback.
+    db.execute(
+        text("SELECT pg_advisory_xact_lock(hashtextextended(:key, 0))"),
+        {"key": f"{tree_kind}:hierarchy:{root_id}"},
+    )
+
+
+def validate_file_move(db: Session, kb_id: UUID, parent_id: UUID) -> None:
+    """移动普通文件不改变目录深度，只需确认目标祖先链能到达根目录。"""
+    _lock_hierarchy(db, "file", kb_id)
+    if parent_id == kb_id:
+        return
+    folders = select(File.id, File.parent_id).where(
+        File.kb_id == kb_id, File.file_ext == "folder",
+    )
+    path = folders.where(File.id == parent_id).cte(recursive=True)
+    # UNION 去重，使历史环形目录也能终止递归。
+    path = path.union(folders.join(path, File.id == path.c.parent_id))
+    root = select(path.c.id).where(or_(path.c.parent_id.is_(None), path.c.parent_id == kb_id))
+    if db.scalar(root) is None:
+        _reject("KB_VALIDATION_ERROR", "The parent chain contains a cycle or an invalid folder.")
+
+
 def _validate_hierarchy(
     db, model, scope_column, root_id, kind_column, folder_kind,
     values, max_depth, node_id, tree_kind, invalid_code, depth_code,
 ):
     if node_id is not None and not {"parent_id", "status", kind_column.key} & values.keys():
         return
-    # Both services use the same lock key. It is held until commit or rollback.
-    db.execute(
-        text("SELECT pg_advisory_xact_lock(hashtextextended(:key, 0))"),
-        {"key": f"{tree_kind}:hierarchy:{root_id}"},
-    )
+    _lock_hierarchy(db, tree_kind, root_id)
     rows = db.execute(
         select(
             model.id, model.parent_id, kind_column.label("kind"),

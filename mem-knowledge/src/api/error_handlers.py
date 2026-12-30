@@ -337,9 +337,10 @@ def register_error_handlers(application: FastAPI) -> None:
         if identity[0] in {
             "src.api.routes.knowledge_v1",
             "src.api.routes.document_v1",
+            "src.api.routes.document_batch",
             "src.api.routes.file_v1",
             "src.api.routes.qa_entries",
-        }:
+        } or identity == ("src.api.routes.knowledge_share", "patch_share_status"):
             errors = [
                 {"loc": error["loc"][:-1] + ("<extra>",)
                  if error["type"] == "extra_forbidden" else error["loc"],

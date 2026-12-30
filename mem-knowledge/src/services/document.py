@@ -2,14 +2,16 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import uuid
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from dataclasses import field as dataclass_field
+from datetime import datetime, timedelta
 from typing import TYPE_CHECKING, Any, Literal, cast
 
-from sqlalchemy import delete, select
+from sqlalchemy import case, delete, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..api.dependencies import Principal
@@ -58,6 +60,7 @@ from .chunk_policy import (
     with_inherited_method,
 )
 from .document_mutation_guard import (
+    AsyncDocumentMutationGuard,
     DocumentMutationLeaseLost,
     async_document_mutation_guard,
 )
@@ -184,9 +187,29 @@ async def document_detail_data(
     return project(document, inherit_pending_chunking(document_configuration(document), preset))
 
 
+_FILE_EXTENSIONS = {
+    "pdf": {"pdf"},
+    "word": {"doc", "docx"},
+    "markdown": {"md", "markdown"},
+    "excel": {"xls", "xlsx", "csv"},
+    "ppt": {"ppt", "pptx"},
+    "text": {"txt", "json", "jsonl", "ldjson"},
+    "image": {"png", "jpg", "jpeg", "gif", "webp"},
+}
+
+
+def _choices(value: str, allowed: set[str], field: str) -> set[str]:
+    selected = {item.strip() for item in value.split(",")}
+    if not selected <= allowed:
+        raise KnowledgeError.from_code(
+            "KB_VALIDATION_ERROR", status_code=422, diagnostic=f"query.{field}: invalid choice",
+        )
+    return selected
+
+
 async def list_documents(
     db: AsyncSession,
-    kb_id: uuid.UUID,
+    knowledge: Knowledge | None,
     principal: Principal,
     *,
     parent_id: uuid.UUID | None,
@@ -197,24 +220,67 @@ async def list_documents(
     keywords: str | None,
     document_ids: str | None,
     include_wiki_count: bool = False,
+    file_types: str | None = None,
+    parse_statuses: str | None = None,
+    sources: str | None = None,
+    created_at_start: int | None = None,
+    created_at_end: int | None = None,
     project: DocumentProjector = document_to_data,
 ) -> tuple[int, list[dict[str, Any]]]:
-    owner = await knowledge_service.get_knowledge(db, kb_id, principal)
-    if owner is None:
+    if knowledge is None:
         raise KnowledgeError.from_code("KB_KNOWLEDGE_NOT_FOUND")
 
+    kb_id = cast(uuid.UUID, knowledge.id)
     filters = [Document.kb_id == kb_id]
+    if file_types:
+        selected = _choices(file_types, _FILE_EXTENSIONS.keys() | {"other"}, "file_types")
+        # Selecting "other" excludes just the named groups that were left unchecked.
+        groups = _FILE_EXTENSIONS.keys() - selected if "other" in selected else selected
+        extensions = [ext for group in groups for ext in _FILE_EXTENSIONS[group]]
+        matches = func.lower(func.ltrim(Document.file_ext, ".")).in_(extensions)
+        filters.append(~matches if "other" in selected else matches)
+    if parse_statuses:
+        statuses = _choices(
+            parse_statuses, {"cancelled", "failed", "ready", "waiting", "processing"},
+            "parse_statuses",
+        )
+        state = case(
+            (Document.run == 2, "cancelled"),
+            ((Document.run == 0) & (Document.progress < 0), "failed"),
+            (Document.progress == 1, "ready"),
+            (Document.progress == 0, "waiting"),
+            else_="processing",
+        )
+        filters.append(state.in_(statuses))
+    if created_at_start is not None and created_at_end is not None:
+        if created_at_start >= created_at_end:
+            raise KnowledgeError.from_code(
+                "KB_VALIDATION_ERROR", status_code=422, diagnostic="query: invalid date range",
+            )
+    # The caller resolves local calendar boundaries. Storage uses naive UTC datetimes.
+    epoch = datetime(1970, 1, 1)
+    try:
+        if created_at_start is not None:
+            filters.append(Document.created_at >= epoch + timedelta(milliseconds=created_at_start))
+        if created_at_end is not None:
+            filters.append(Document.created_at < epoch + timedelta(milliseconds=created_at_end))
+    except OverflowError as exc:
+        raise KnowledgeError.from_code(
+            "KB_VALIDATION_ERROR", status_code=422, diagnostic="query: invalid timestamp",
+        ) from exc
     if parent_id is not None:
         await file_service.require_parent_folder(db, kb_id, parent_id, principal)
-        result = await db.execute(
-            select(File.id).where(File.parent_id == parent_id, File.kb_id == kb_id)
-        )
-        filters.append(Document.file_id.in_(list(result.scalars().all())))
+        files = select(File.id).where(File.parent_id == parent_id, File.kb_id == kb_id)
+        filters.append(Document.file_id.in_(files))
     if keywords:
         filters.append(Document.file_name.ilike(f"%{keywords}%"))
     parsed_ids = parse_uuid_filter(document_ids, field="document_ids")
     if parsed_ids:
         filters.append(Document.id.in_(parsed_ids))
+    if sources:
+        origins = _choices(sources, {"space", "website", "third_party"}, "sources")
+        if knowledge.source not in origins:
+            return 0, []
 
     total, documents = await document_repository.get_documents_paginated_async(
         db,
@@ -227,7 +293,7 @@ async def list_documents(
     # 每页最多取一次继承配置，保持列表、详情和实际解析一致。
     preset = None
     if any(document.chunk_policy_pending for document in documents):
-        preset = await inherited_configuration(db, kb_id, knowledge_configuration(owner))
+        preset = await inherited_configuration(db, kb_id, knowledge_configuration(knowledge))
     items = []
     for document in documents:
         effective = None
@@ -377,23 +443,44 @@ async def prepare_document_update(
     )
 
 
+class DocumentLockConflict(KnowledgeError):
+    """文档启停重试耗尽，调用方需恢复已更新的索引。"""
+
+
 async def apply_document_update(
     db: AsyncSession,
     plan: DocumentUpdatePlan,
     principal: Principal,
+    *,
+    guard: AsyncDocumentMutationGuard | None = None,
 ) -> tuple[Document, list[str | dict[str, str]], dict | None, dict[str, Any]]:
-    document = await get_document(db, plan.document_id, principal, plan.knowledge_id)
-    if document is None:
-        raise KnowledgeError.from_code("KB_DOCUMENT_NOT_FOUND")
-    knowledge = await knowledge_service.get_knowledge(db, plan.knowledge_id, principal)
-    if knowledge is None:
-        raise KnowledgeError.from_code("KB_KNOWLEDGE_NOT_FOUND")
+    for delay in (0, 0.03, 0.1, 0.2):
+        if delay:
+            await asyncio.sleep(delay)
+        document = await get_document(db, plan.document_id, principal, plan.knowledge_id)
+        if document is None:
+            raise KnowledgeError.from_code("KB_DOCUMENT_NOT_FOUND")
+        knowledge = await knowledge_service.get_knowledge(db, plan.knowledge_id, principal)
+        if knowledge is None:
+            raise KnowledgeError.from_code("KB_KNOWLEDGE_NOT_FOUND")
 
-    knowledge = (await db.execute(
-        select(Knowledge).where(Knowledge.id == knowledge.id)
-        .with_for_update().execution_options(populate_existing=True)
-    )).scalar_one()
-    await db.refresh(document, with_for_update=True)
+        knowledge = (await db.execute(
+            select(Knowledge).where(Knowledge.id == knowledge.id)
+            .with_for_update().execution_options(populate_existing=True)
+        )).scalar_one()
+        if "status" not in plan.update_fields:
+            await db.refresh(document, with_for_update=True)
+            break
+        document = await db.get(
+            Document, plan.document_id, with_for_update={"skip_locked": True},
+            populate_existing=True,
+        )
+        if document is not None:
+            break
+        # 删除持文档锁时，统计触发器还需写库行。先释放库锁，再重试最多三次。
+        await db.rollback()
+    else:
+        raise DocumentLockConflict.from_code("KB_CONFLICT")
     if document.chunks_delete_requested_at is not None:
         raise _not_found()
     cancel = _validate_document_update(document, plan.update_fields)
@@ -476,6 +563,9 @@ async def apply_document_update(
             row.status = desired
     document.updated_at = utcnow_naive()
     try:
+        if guard is not None:
+            await db.flush()
+            await guard.ensure_owned()
         await db.commit()
         await db.refresh(document)
         return document, wiki_pages, wiki_delivery, graph_config
