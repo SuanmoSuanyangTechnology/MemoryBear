@@ -27,7 +27,9 @@ class LazyVariableDict:
         self._cache = {}
 
     def keys(self):
-        return self._source.keys()
+        # A dict view exposes the internal mapping via .mapping, letting
+        # templates reach VariableStruct objects (e.g. parse_raw -> pickle).
+        return list(self._source)
 
     def _resolve(self, key):
         if key in self._cache:
