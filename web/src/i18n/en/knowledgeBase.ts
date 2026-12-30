@@ -430,6 +430,7 @@ export const knowledgeBase = {
       pending: 'Pending',
       retrieve:'Retrieve',
       processing: 'Processing',
+      processingFailed: 'Processing failed',
       failed: 'Failed',
       dataSize: 'Data Size',
       createUpdateTime: 'Create/Update Time',

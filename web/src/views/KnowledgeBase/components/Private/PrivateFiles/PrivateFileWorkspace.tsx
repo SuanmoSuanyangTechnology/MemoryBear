@@ -43,7 +43,7 @@ import { isQaDocument } from '../../../typesDocumentV1'
 import DocumentDetailDrawer, { type DocumentDetailDrawerRef } from './DocumentDetailDrawer';
 import Tag from '@/components/Tag';
 import { usePermission } from '@/hooks/usePermission'
-import { documentStatus, inProgress, pendingPost } from './ProcessingTrace/processing';
+import { documentStatus, inProgress } from './ProcessingTrace/processing';
 import { useProcessingRows } from './ProcessingTrace/useProcessingRows';
 import ProcessingTraceDrawer from './ProcessingTrace/ProcessingTraceDrawer';
 
@@ -333,14 +333,12 @@ const PrivateFileWorkspace = forwardRef<PrivateFileWorkspaceRef, PrivateFileWork
       key: 'progress',
       width: 160,
       render: (_, record) => {
-        const status = documentStatus(t, record);
-        const pending = tracking.awaiting(record.id);
         const state = record.processing_state;
-        const text = pending ? t(pending === 'submitted' ? 'knowledgeBase.pending' : 'knowledgeBase.trace.dispatchUnknown')
-          : status.text;
+        const status = documentStatus(t, record, state, 'row');
+        const pending = tracking.awaiting(record.id);
+        const text = pending ? t('knowledgeBase.pending') : status.text;
         const loading = pending ? pending === 'submitted' : state
-          ? (inProgress(state) && !['dispatch_reserved', 'dispatch_unknown'].includes(state.status_detail ?? ''))
-            || (pendingPost(state) && status.status === 'default')
+          ? inProgress(state) && !['dispatch_reserved', 'dispatch_unknown'].includes(state.status_detail ?? '')
           : record.run === 1 && record.progress !== 1;
         const tone = pending ? 'warning' : status.status;
         const indicator = loading ? <LoadingOutlined aria-hidden className={traceStyles.loading} /> : <i aria-hidden />;

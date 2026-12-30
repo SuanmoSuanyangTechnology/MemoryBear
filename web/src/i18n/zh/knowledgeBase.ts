@@ -429,6 +429,7 @@ export const knowledgeBase = {
       pending: '等待中',
       retrieve: '检索',
       processing: '处理中',
+      processingFailed: '处理失败',
       failed: '失败',
       name: '名称',
       dataSize: '数据量',
