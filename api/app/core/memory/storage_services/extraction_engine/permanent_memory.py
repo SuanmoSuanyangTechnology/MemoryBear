@@ -156,7 +156,9 @@ def _match(
         return PermanentRuleMatchResult(False, exclusions, excluded=True)
 
     terms = [term for term in keywords if _keyword_hit(term, normalized)]
-    for index, pattern in enumerate(_compiled_patterns()[pattern_start:pattern_end], start=pattern_start + 1):
+    for index, pattern in enumerate(
+        _compiled_patterns()[pattern_start:pattern_end], start=pattern_start + 1
+    ):
         if pattern.search(normalized) is not None:
             terms.append(f"pattern#{index}")
     return PermanentRuleMatchResult(bool(terms), tuple(terms))
