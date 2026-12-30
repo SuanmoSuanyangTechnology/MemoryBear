@@ -389,7 +389,7 @@ def test_fanout_skips_all_reads_when_job_is_no_longer_active(monkeypatch):
     assert jobs.refresh_calls == 0
     assert jobs.finalize_calls == []
     assert publisher.published == []
-    assert state.clears >= 1
+    assert state.clears == 0
     assert state.released == [(job_id, "owner-1")]
 
 

@@ -434,8 +434,8 @@ class ReembedService:
             if not self._jobs.start_job_running(job_id):
                 # The job became terminal (or vanished) between the snapshot
                 # and the guarded transition; another worker owns its final
-                # state. Do not aggregate counters or finalize it here.
-                self._state.clear_job_heartbeat(job_id)
+                # state. Do not aggregate counters, finalize, or clear the
+                # job-scoped heartbeat here: it is not necessarily ours.
                 logger.info(
                     "[MemoryReembed] fan-out skipped: job=%s no longer active",
                     job_id,
@@ -452,6 +452,10 @@ class ReembedService:
             try:
                 after_end_user_id: str | None = None
                 while True:
+                    # Renew before the page read as well: the first query has
+                    # no prior touch from this fan-out, and a slow query must
+                    # not let the reconciler treat the job as dead.
+                    self._state.touch_job_heartbeat(job_id)
                     page = self._jobs.active_end_user_page(
                         snapshot.workspace_id,
                         after_end_user_id=after_end_user_id,
@@ -536,6 +540,9 @@ class ReembedService:
                 failed_dispatches = 0
                 after_dispatched_id: str | None = None
                 while True:
+                    # Renew per dispatch page: publishing up to 5000 units can
+                    # outlast the heartbeat TTL.
+                    self._state.touch_job_heartbeat(job_id)
                     pending = self._jobs.claimable_end_users_page(
                         job_id,
                         max_attempts=REEMBED_MAX_ATTEMPTS,
@@ -550,6 +557,8 @@ class ReembedService:
                     # publishes, including failures (a subset counted below).
                     # Failed rows stay claimable and are left to the next
                     # reconcile pass, not retried inside this cursor walk.
+                    # Rows that fail later after being published here are
+                    # likewise picked up by the reconciler, not this walk.
                     dispatched += len(pending)
                     for end_user_id in pending:
                         if (

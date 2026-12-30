@@ -47,10 +47,10 @@
 
 `run_job` 的扇出改为三段流水线，均在现有 `claim_job` 归属与心跳/清理框架内：
 
-1. **启动**：调用 `start_job_running(job_id)`。返回 `False` 表示任务已不在活跃状态（快照之后被其他 worker 收尾或删除）：清理心跳、记录跳过日志并直接返回 `SKIPPED`（`reason=job_not_active`），不读取用户页、不刷新计数、不执行终止收尾，也不竞争终态写入。
+1. **启动**：调用 `start_job_running(job_id)`。返回 `False` 表示任务已不在活跃状态（快照之后被其他 worker 收尾或删除）：记录跳过日志并直接返回 `SKIPPED`（`reason=job_not_active`），不读取用户页、不刷新计数、不执行终止收尾；也不清理 job 级心跳键（该方法不校验 owner，可能属于正在收尾的其他 worker）。
 2. **分页 inventory + 写入**：以 `after_end_user_id=None` 开始循环：
    - 读取一页活跃用户；空页结束，满页继续，短页结束。
-   - 每页调用 `state.touch_job_heartbeat(job_id)` 续期，避免长扇出期间被 reconciler 误判。
+   - 每页在读取活跃用户之前与调用 inventory 之前各续期一次 `state.touch_job_heartbeat(job_id)`，避免首页查询或慢 inventory 期间被 reconciler 误判。
    - 对该页调用对应存储（RAG 用 `rag_store`，图存储用 `node_store`）的 `inventory_end_users(page)`，过滤出 `total > 0` 的 `page_counts`，随即释放原始 `counts`。
    - 若 `page_counts` 非空，调用 `ensure_job_users(job_id, page_counts)` 写入该页；`with_nodes` 累计的是扫描到的“有节点用户数”（不取 INSERT 返回值：重派发时行已存在导致插入数为 0，但这些用户仍需要派发），同时用于日志与返回结果；`active_end_users` 用于日志。
    - 循环变量只保留当前页与游标，不保留历史页。
@@ -59,7 +59,7 @@
    - 仅当 `with_nodes == 0` 且 `total_rows == 0`（本次未写入任何行且库中也没有历史行）：清理心跳、`_finalize_job_if_complete(allow_empty=True)`，返回 `NOTHING_TO_DO`。
    - 若 `with_nodes == 0` 但 `total_rows > 0`（此前部分失败的扇出或派发失败遗留了待处理行）：不提前返回，继续执行 `fail_stale_job_users` 与派发流程，返回 `total_end_users=total_rows`；否则这些历史行永远不会被派发，作业无法收敛。
    - 否则（`with_nodes > 0`）继续执行 `fail_stale_job_users`。
-   - 按 `claimable_end_users_page` 逐页读取并逐个 `publish_reembed_end_user`；累计尝试派发数 `dispatched` 与失败数 `failed_dispatches`；每页结束即释放该页列表。
+   - 按 `claimable_end_users_page` 逐页读取并逐个 `publish_reembed_end_user`；每页读取前续期心跳；累计尝试派发数 `dispatched` 与失败数 `failed_dispatches`；每页结束即释放该页列表。游标推进后，发布失败或后续处理失败（attempts 未耗尽）的行不在本轮 fan-out 内重试，由 reconciler 兜底。
    - 存在派发失败时保持原行为：记录错误并 `clear_job_heartbeat`，让 reconciler 重新扫描。
    - 返回 `DISPATCHED`、`total_end_users=with_nodes`、`dispatched=尝试派发总数`。
 
