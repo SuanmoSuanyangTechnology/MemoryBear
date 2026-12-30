@@ -6,7 +6,7 @@
 import { useRef, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useNavigate } from 'react-router-dom'
-import { Row, Col, Form, Flex, Tooltip, App, Select, Button, type SegmentedProps, type MenuProps } from 'antd';
+import { Row, Col, Flex, Tooltip, App, Select, Button, type SegmentedProps, type MenuProps } from 'antd';
 import { SortAscendingOutlined, SortDescendingOutlined } from '@ant-design/icons';
 import copy from 'copy-to-clipboard'
 
@@ -45,9 +45,6 @@ export default function UserMemory() {
   const isNeo4j = storageType === 'neo4j'
   const { message } = App.useApp()
   const { hasAction } = usePermission();
-
-  const [form] = Form.useForm()
-  const keyword = Form.useWatch(['keyword'], form)
 
   const scrollListRef = useRef<PageScrollListRef>(null)
   const deleteConfirmModalRef = useRef<DeleteConfirmModalRef>(null)
@@ -92,6 +89,7 @@ export default function UserMemory() {
   const [activeTab, setActiveTab] = useState<'all' | MemoryType>('all');
   const [sortField, setSortField] = useState<SortField>('default');
   const [sortOrder, setSortOrder] = useState<SortOrder>('asc');
+  const [keyword, setKeyword] = useState('');
   const formatTabItems = useMemo(() => {
     return ['all', 'long', 'short'].map(value => ({
       value,
@@ -108,7 +106,7 @@ export default function UserMemory() {
   /** Handle tab change */
   const handleChangeTab = (value: SegmentedProps['value']) => {
     setActiveTab(value as ('all' | MemoryType));
-    form.resetFields()
+    setKeyword('');
   }
   /** Handle sort field change and apply that field's default order */
   const handleChangeSortField = (value: SortField) => {
@@ -242,41 +240,39 @@ export default function UserMemory() {
   return (
     <Flex vertical gap={16} className="rb:h-full!">
       <EmbeddingAlert source="user" />
-      <Form form={form}>
-        <Flex align="center" justify="space-between">
-          {isNeo4j &&
-            <PageTabs
-              value={activeTab}
-              options={formatTabItems}
-              onChange={handleChangeTab}
+      <Flex align="center" justify="space-between">
+        {isNeo4j &&
+          <PageTabs
+            value={activeTab}
+            options={formatTabItems}
+            onChange={handleChangeTab}
+          />
+        }
+        <Flex gap={12} className="rb:mb-4">
+          <SearchInput
+            placeholder={t('userMemory.searchPlaceholder')}
+            immediateClear
+            onSearch={setKeyword}
+          />
+          <Flex gap={8} align="center">
+            <Select
+              value={sortField}
+              onChange={handleChangeSortField}
+              options={sortOptions}
+              style={{ width: 136 }}
+              aria-label={t('userMemory.sortField')}
             />
-          }
-          <Flex gap={12} className="rb:mb-4">
-            <Form.Item name="keyword" noStyle>
-              <SearchInput
-                placeholder={t('userMemory.searchPlaceholder')}
+            <Tooltip title={sortField === 'default' ? undefined : sortOrderLabel}>
+              <Button
+                icon={sortOrder === 'desc' ? <SortDescendingOutlined /> : <SortAscendingOutlined />}
+                disabled={sortField === 'default'}
+                onClick={handleToggleSortOrder}
+                aria-label={sortOrderLabel}
               />
-            </Form.Item>
-            <Flex gap={8} align="center">
-              <Select
-                value={sortField}
-                onChange={handleChangeSortField}
-                options={sortOptions}
-                style={{ width: 136 }}
-                aria-label={t('userMemory.sortField')}
-              />
-              <Tooltip title={sortField === 'default' ? undefined : sortOrderLabel}>
-                <Button
-                  icon={sortOrder === 'desc' ? <SortDescendingOutlined /> : <SortAscendingOutlined />}
-                  disabled={sortField === 'default'}
-                  onClick={handleToggleSortOrder}
-                  aria-label={sortOrderLabel}
-                />
-              </Tooltip>
-            </Flex>
+            </Tooltip>
           </Flex>
         </Flex>
-      </Form>
+      </Flex>
       <PageScrollList<Data, Query>
         ref={scrollListRef}
         url={userMemoryListUrl}
