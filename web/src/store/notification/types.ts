@@ -167,6 +167,8 @@ export interface NotificationState {
   syncNow: (useCursor?: boolean) => Promise<void>;
 
   applyNotificationSync: (payload: NotificationSyncPayload) => void;
+  acquireRealtimeHost: () => void;
+  releaseRealtimeHost: () => void;
   setupRealtime: (scopeKey: string) => void;
   teardownRealtime: () => void;
 }

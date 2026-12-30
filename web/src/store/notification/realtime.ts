@@ -46,6 +46,13 @@ const VISIBILITY_SYNC_THROTTLE_MS = 3_000;
 const SSE_HEARTBEAT_WATCHDOG_MS = 150_000;
 /** Reconnect delay when the heartbeat watchdog fires. */
 const SSE_HEARTBEAT_RECONNECT_DELAY_MS = 2_000;
+/**
+ * Grace period before tearing down SSE after the last layout host unmounts.
+ * Keeps the SSE connection alive across transient layout switches
+ * (e.g. AuthLayout -> AuthSpaceLayout or route-guard Spin flicker) for the
+ * same account, while explicit logout / scope changes tear down immediately.
+ */
+const HOST_TEARDOWN_GRACE_MS = 600;
 
 const TAB_ID = typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
   ? crypto.randomUUID()
@@ -67,9 +74,12 @@ let realtimeEnabled = false;
 let activeScopeKey = '';
 let scopeEpoch = 0;
 let isSSELeader = false;
+let activeLeaderEpoch: number | null = null;
 let leaderElectionStarted = false;
 let leaderElectionController: AbortController | null = null;
 let releaseSSELeadership: (() => void) | null = null;
+let hostMountCount = 0;
+let deferredTeardownTimer: ReturnType<typeof setTimeout> | null = null;
 let sseConnectionId = 0;
 let sseReconnectTimer: ReturnType<typeof setTimeout> | null = null;
 let syncPollTimer: ReturnType<typeof setInterval> | null = null;
@@ -540,9 +550,10 @@ function startSSEConnection() {
 /*                          Leader election (Web Locks)                       */
 /* -------------------------------------------------------------------------- */
 
-const becomeSSELeaderWithoutLock = () => {
-  if (!realtimeEnabled || isSSELeader) return;
+const becomeSSELeaderWithoutLock = (epoch: number) => {
+  if (!realtimeEnabled || isSSELeader || epoch !== scopeEpoch) return;
   isSSELeader = true;
+  activeLeaderEpoch = epoch;
   sseConnected = false;
   startNotificationSyncPolling();
   startSSEConnection();
@@ -550,10 +561,11 @@ const becomeSSELeaderWithoutLock = () => {
 
 const startSSELeaderElection = (epoch: number) => {
   if (!realtimeEnabled || isSSELeader || leaderElectionStarted || !activeScopeKey) return;
+  if (epoch !== scopeEpoch) return;
 
   const lockManager = typeof navigator !== 'undefined' ? navigator.locks : undefined;
   if (!lockManager) {
-    becomeSSELeaderWithoutLock();
+    becomeSSELeaderWithoutLock(epoch);
     return;
   }
 
@@ -569,6 +581,7 @@ const startSSELeaderElection = (epoch: number) => {
       if (!realtimeEnabled || controller.signal.aborted || epoch !== scopeEpoch) return;
 
       isSSELeader = true;
+      activeLeaderEpoch = epoch;
       sseConnected = false;
       let releaseLeadership: () => void = () => undefined;
       const leadershipLifetime = new Promise<void>((resolve) => {
@@ -583,9 +596,12 @@ const startSSELeaderElection = (epoch: number) => {
         await leadershipLifetime;
       } finally {
         if (releaseSSELeadership === releaseLeadership) releaseSSELeadership = null;
-        if (isSSELeader) {
-          isSSELeader = false;
-          stopSSEConnection();
+        if (activeLeaderEpoch === epoch) {
+          activeLeaderEpoch = null;
+          if (isSSELeader) {
+            isSSELeader = false;
+            stopSSEConnection();
+          }
         }
       }
     },
@@ -595,13 +611,17 @@ const startSSELeaderElection = (epoch: number) => {
       && epoch === scopeEpoch
       && (!(error instanceof DOMException) || error.name !== 'AbortError')
     ) {
-      becomeSSELeaderWithoutLock();
+      becomeSSELeaderWithoutLock(epoch);
     }
   }).finally(() => {
-    if (leaderElectionController === controller) leaderElectionController = null;
-    leaderElectionStarted = false;
-    if (realtimeEnabled && !isSSELeader && epoch === scopeEpoch) {
-      startSSELeaderElection(epoch);
+    if (leaderElectionController === controller) {
+      leaderElectionController = null;
+      leaderElectionStarted = false;
+    }
+    // Even if scopeEpoch advanced while the previous Web Lock was releasing
+    // asynchronously, kick off leader election for the latest scopeEpoch.
+    if (realtimeEnabled && !isSSELeader && !leaderElectionStarted && activeScopeKey) {
+      startSSELeaderElection(scopeEpoch);
     }
   });
 };
@@ -618,7 +638,33 @@ export const updateNotificationRealtimeCursor = (cursor: string | null) => {
   syncCursor = cursor;
 };
 
+const clearDeferredTeardownTimer = () => {
+  if (!deferredTeardownTimer) return;
+  clearTimeout(deferredTeardownTimer);
+  deferredTeardownTimer = null;
+};
+
+export const acquireNotificationRealtimeHost = () => {
+  hostMountCount += 1;
+  clearDeferredTeardownTimer();
+};
+
+export const releaseNotificationRealtimeHost = () => {
+  hostMountCount = Math.max(0, hostMountCount - 1);
+  if (hostMountCount > 0) return;
+
+  clearDeferredTeardownTimer();
+  deferredTeardownTimer = setTimeout(() => {
+    deferredTeardownTimer = null;
+    if (hostMountCount === 0) {
+      teardownNotificationRealtime();
+    }
+  }, HOST_TEARDOWN_GRACE_MS);
+};
+
 export const setupNotificationRealtime = (scopeKey: string) => {
+  clearDeferredTeardownTimer();
+
   if (!scopeKey) {
     teardownNotificationRealtime();
     return;
@@ -679,6 +725,7 @@ export const setupNotificationRealtime = (scopeKey: string) => {
 };
 
 export const teardownNotificationRealtime = () => {
+  clearDeferredTeardownTimer();
   scopeEpoch += 1;
   realtimeEnabled = false;
   activeScopeKey = '';
@@ -697,6 +744,7 @@ export const teardownNotificationRealtime = () => {
   if (releaseLeadership) releaseLeadership();
 
   isSSELeader = false;
+  activeLeaderEpoch = null;
   stopSSEConnection();
   closeBroadcastChannel();
 };
