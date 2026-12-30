@@ -10,6 +10,7 @@ from datetime import datetime
 from uuid import UUID
 
 from redbear_model import UsageEvent
+from redbear_model.billing_limits import MAX_UNSETTLED
 from sqlalchemy import (
     RowMapping,
     Select,
@@ -80,8 +81,7 @@ async def _read(db: AsyncSession, event: UsageEvent) -> Record | None:
         )
 
 
-# Q5 压测起点，不预占金额；租约过期不释放未确认的调用。
-MAX_UNSETTLED = 200
+_RECLAIM_BATCH_SIZE = 200
 
 
 class AdmissionLimit(Exception):
@@ -101,7 +101,7 @@ def _unsettled(tenant_id: UUID) -> Select:
 
 async def reclaim_unsent(db: AsyncSession, limit: int, *, tenant_id: UUID | None = None) -> int:
     """Caller owns the transaction. Only reclaim attempts provably before the dispatch gate."""
-    if not 1 <= limit <= 200:
+    if not 1 <= limit <= _RECLAIM_BATCH_SIZE:
         raise ValueError('invalid release batch')
     meta = Record.metering_detail
     proof = (
@@ -174,7 +174,7 @@ async def reserve(
                     "platform usage denied event=%s reason=binding changed", event.event_id
                 )
                 return 0
-            await reclaim_unsent(db, MAX_UNSETTLED, tenant_id=event.tenant_id)
+            await reclaim_unsent(db, _RECLAIM_BATCH_SIZE, tenant_id=event.tenant_id)
             occupied = await db.scalar(select(func.count()).select_from(_unsettled(event.tenant_id).subquery()))
             if occupied < MAX_UNSETTLED:
                 detail['registration_count'] = occupied + 1
