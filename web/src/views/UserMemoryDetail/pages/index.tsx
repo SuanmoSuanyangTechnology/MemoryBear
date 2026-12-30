@@ -134,7 +134,7 @@ const Detail: FC = () => {
         {type === 'FORGET_MEMORY' && <ForgetDetail ref={forgetDetailRef} />}
         {type === 'IMPLICIT_MEMORY' && <ImplicitDetail ref={implicitDetailRef} refresh={handleRefresh} />}
         {type === 'SHORT_TERM_MEMORY' && <ShortTermDetail />}
-        {type === 'PERCEPTUAL_MEMORY' && <PerceptualDetail />}
+        {type === 'PERCEPTUAL_MEMORY' && <PerceptualDetail endUserId={id} />}
         {type === 'EPISODIC_MEMORY' && <EpisodicDetail />}
         {type === 'WORKING_MEMORY' && <WorkingDetail />}
         {type === 'EXPLICIT_MEMORY' && <ExplicitDetail />}
