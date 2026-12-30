@@ -448,6 +448,7 @@ class ReembedService:
             active_end_users = 0
             with_nodes = 0
             dispatched = 0
+            total_rows = 0
             try:
                 after_end_user_id: str | None = None
                 while True:
@@ -487,9 +488,14 @@ class ReembedService:
                         # A short page is the tail of the workspace scan.
                         break
 
-                if not with_nodes:
+                self._state.touch_job_heartbeat(job_id)
+                # Aggregated once over the whole fan-out instead of once per
+                # page: the count query scans all job-user rows of the job.
+                counters = self._jobs.refresh_job_counters(job_id)
+                total_rows = int((counters or {}).get("total_end_users") or 0)
+
+                if not with_nodes and total_rows == 0:
                     self._state.clear_job_heartbeat(job_id)
-                    self._jobs.refresh_job_counters(job_id)
                     status = self._finalize_job_if_complete(
                         job_id, allow_empty=True
                     )
@@ -506,10 +512,10 @@ class ReembedService:
                          "elapsed_time": time.time() - start_time}
                     )
 
-                self._state.touch_job_heartbeat(job_id)
-                # Aggregated once over the whole fan-out instead of once per
-                # page: the count query scans all job-user rows of the job.
-                self._jobs.refresh_job_counters(job_id)
+                # If with_nodes == 0 but rows already exist, an earlier
+                # partial fan-out or failed publish pass left claimable rows.
+                # The rows are authoritative, so fall through and dispatch
+                # them instead of returning NOTHING_TO_DO.
                 stale_before = utc_now_naive() - timedelta(
                     seconds=REEMBED_STALE_RUNNING_SECONDS
                 )
@@ -581,10 +587,11 @@ class ReembedService:
                 with_nodes,
                 dispatched,
             )
+            reported_total_end_users = with_nodes if with_nodes else total_rows
             return ReembedTaskResult(
                 {
                     "status": "DISPATCHED",
-                    "total_end_users": with_nodes,
+                    "total_end_users": reported_total_end_users,
                     "dispatched": dispatched,
                     "job_id": job_id,
                     "elapsed_time": time.time() - start_time,

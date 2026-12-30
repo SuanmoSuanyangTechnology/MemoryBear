@@ -91,6 +91,7 @@ class FakeJobStore:
         self.claimable_page_calls = []
         self.ensure_calls = []
         self.refresh_calls = 0
+        self.refresh_result = {}
         self.fail_stale_calls = 0
         self.finalize_calls = []
         self.events = []
@@ -124,7 +125,7 @@ class FakeJobStore:
     def refresh_job_counters(self, job_id):
         self.events.append("refresh_counters")
         self.refresh_calls += 1
-        return {}
+        return self.refresh_result
 
     def fail_stale_job_users(self, job_id, *, stale_before):
         self.events.append("fail_stale")
@@ -320,6 +321,30 @@ def test_fanout_without_nodes_across_pages_is_nothing_to_do(monkeypatch):
     assert jobs.claimable_page_calls == []
     assert publisher.published == []
     assert state.clears >= 1
+    assert state.released == [(job_id, "owner-1")]
+
+
+def test_fanout_without_nodes_still_dispatches_existing_claimable_rows(monkeypatch):
+    existing = ["old1", "old2"]
+    service, job_id, jobs, state, nodes, _rag, publisher = _build_service(
+        monkeypatch,
+        active_ids=[],
+        counts={},
+        claimable_ids=existing,
+    )
+    jobs.refresh_result = {"total_end_users": len(existing)}
+
+    result = service.run_job(job_id, "owner-1")
+
+    assert result.values["status"] == "DISPATCHED"
+    assert result.values["total_end_users"] == 2
+    assert result.values["dispatched"] == 2
+    assert nodes.pages == []
+    assert jobs.ensure_calls == []
+    assert jobs.refresh_calls == 1
+    assert jobs.finalize_calls == []
+    assert [user_id for _, user_id in publisher.published] == existing
+    assert state.clears == 0
     assert state.released == [(job_id, "owner-1")]
 
 

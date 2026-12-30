@@ -55,8 +55,10 @@
    - 若 `page_counts` 非空，调用 `ensure_job_users(job_id, page_counts)` 写入该页；`with_nodes` 累计的是扫描到的“有节点用户数”（不取 INSERT 返回值：重派发时行已存在导致插入数为 0，但这些用户仍需要派发），同时用于日志与返回结果；`active_end_users` 用于日志。
    - 循环变量只保留当前页与游标，不保留历史页。
 3. **计数、派发与收尾**：
-   - 若 `with_nodes == 0`：清理心跳、`refresh_job_counters`、`_finalize_job_if_complete(allow_empty=True)`，返回 `NOTHING_TO_DO`（与现行为一致）。
-   - 否则 `touch_job_heartbeat`、`refresh_job_counters`（整个扇出只做一次聚合查询），再执行 `fail_stale_job_users`。
+   - 全量扫描结束后 `touch_job_heartbeat` 并调用一次 `refresh_job_counters`（整个扇出只做一次聚合查询），读取实际 job_user 行数 `total_rows`。
+   - 仅当 `with_nodes == 0` 且 `total_rows == 0`（本次未写入任何行且库中也没有历史行）：清理心跳、`_finalize_job_if_complete(allow_empty=True)`，返回 `NOTHING_TO_DO`。
+   - 若 `with_nodes == 0` 但 `total_rows > 0`（此前部分失败的扇出或派发失败遗留了待处理行）：不提前返回，继续执行 `fail_stale_job_users` 与派发流程，返回 `total_end_users=total_rows`；否则这些历史行永远不会被派发，作业无法收敛。
+   - 否则（`with_nodes > 0`）继续执行 `fail_stale_job_users`。
    - 按 `claimable_end_users_page` 逐页读取并逐个 `publish_reembed_end_user`；累计尝试派发数 `dispatched` 与失败数 `failed_dispatches`；每页结束即释放该页列表。
    - 存在派发失败时保持原行为：记录错误并 `clear_job_heartbeat`，让 reconciler 重新扫描。
    - 返回 `DISPATCHED`、`total_end_users=with_nodes`、`dispatched=尝试派发总数`。
@@ -80,6 +82,7 @@
 - 多页活跃用户时按游标逐页 inventory、按页写入、原始 counts 过滤、每页恰好写入一次、`refresh_job_counters` 只调用一次；
 - 最终 `claimable_end_users_page` 多页派发、逐用户 publish、返回计数正确；
 - 全部页无节点时走 `NOTHING_TO_DO` 且不派发；
+- 本次扫描无节点但库中已有可认领行时，仍逐页派发已有行并返回 `DISPATCHED`；
 - 派发失败时清理心跳并仍继续派发其余用户；
 - `start_job_running` 返回 `False` 时提前返回 `SKIPPED`，不读取用户页、不刷新计数且不执行收尾；
 - 派发失败项不会在同一次游标遍历中重试，留给 reconciler 兜底。
