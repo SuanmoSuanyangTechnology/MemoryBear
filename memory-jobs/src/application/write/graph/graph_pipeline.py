@@ -30,6 +30,7 @@ from datetime import UTC, datetime
 from types import SimpleNamespace
 from typing import Any
 
+from src.application.write.graph.permanent_memory import match_statement_permanent
 from memory_storage_schema.labels import MemoryNodeType
 
 from src.application.ports.outbox.outbox_write import OutboxEnqueueError
@@ -1040,13 +1041,24 @@ class GraphWritePipeline:
                             object_id=target.entity_idx,
                         )
                     )
+                speaker = str(raw.get("speaker") or chunk.speaker or "user")
+                is_permanent = False
+                if speaker == "user":
+                    try:
+                        is_permanent = match_statement_permanent(
+                            target_content=chunk.content, statement_text=text
+                        ).matched
+                    except Exception as exc:  # noqa: BLE001
+                        logger.warning(
+                            "Permanent rule matching failed in legacy path: %s", exc
+                        )
                 statements.append(
                     StatementData(
                         id=uuid.uuid4().hex,
                         chunk_id=chunk.id,
                         end_user_id=dialog.end_user_id,
                         statement=text,
-                        speaker=str(raw.get("speaker") or chunk.speaker or "user"),
+                        speaker=speaker,
                         stmt_type=str(raw.get("stmt_type") or "FACT"),
                         temporal_info=temporal,
                         temporal_validity=TemporalValidityRange(
@@ -1056,7 +1068,7 @@ class GraphWritePipeline:
                         has_unsolved_reference=bool(
                             raw.get("has_unsolved_reference")
                         ),
-                        is_permanent=bool(raw.get("is_permanent")),
+                        is_permanent=is_permanent,
                         dialog_at=chunk.dialog_at,
                         triplet_extraction_info=TripletExtractionInfo(
                             entities=stmt_entities, triplets=triplets
