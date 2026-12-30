@@ -170,6 +170,9 @@ export const shareKnowledgeBase = async (data: ShareRequestParams) => {
   const response = await request.post(`/knowledgeshares/knowledgeshare`, data);
   return response as KnowledgeBase;
 }
+// 暂停或恢复知识库共享：target_kb_id 为目标知识库引用 ID，status: 1 恢复 2 暂停
+export const patchKnowledgeShareStatus = (targetKbId: string, status: 1 | 2) =>
+  request.patch<{ target_kb_id: string; status: 1 | 2 }>(`/knowledgeshares/${targetKbId}/status`, { status });
 // 空间列表
 export const getSpaceList = async () => {
   const response = await request.get(`/workspaces`,{include_current:false});

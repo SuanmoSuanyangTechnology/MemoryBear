@@ -9,41 +9,55 @@ import {
   type Dispatch,
   type SetStateAction,
 } from 'react';
-import { MoreOutlined } from '@ant-design/icons';
-import { App, Button, Dropdown, Flex, Space, Tooltip, Upload } from 'antd';
-import type { MenuProps, UploadProps } from 'antd';
-import type { ColumnsType } from 'antd/es/table';
+import {
+  DeleteOutlined,
+  FolderOutlined,
+  MoreOutlined,
+  ReloadOutlined,
+  SortAscendingOutlined,
+  SortDescendingOutlined,
+} from '@ant-design/icons';
+import { App, Button, Dropdown, Flex, Select, Space, Upload } from 'antd';
+import type { MenuProps, TableProps, UploadProps } from 'antd';
 import type { UploadRef } from 'antd/es/upload/Upload';
 import { useTranslation } from 'react-i18next';
-import clsx from 'clsx';
 
 import {
   createSync,
-  deleteDocument,
   downloadFile,
   knowledgesChunkPolicy,
 } from '@/api/knowledgeBase';
-import { getDocumentListV1Url } from '@/api/knowledgeBaseDocument';
+import { getDocumentListV1Url, rechunkDocumentV1 } from '@/api/knowledgeBaseDocument';
 import SearchInput from '@/components/SearchInput';
-import StatusTag from '@/components/StatusTag';
 import Table, { type TableRef } from '@/components/Table';
-import { formatDateTime, formatFileSize } from '@/utils/format';
-import { getFileIconClassByExtension } from '@/utils/fileIcon';
 import type { BreadcrumbItem } from '@/hooks/useBreadcrumbManager';
+import { usePermission } from '@/hooks/usePermission';
 import type {
   CreateFolderModalRef,
   FolderFormData,
 } from '@/views/KnowledgeBase/types';
-import type { V1KnowledgeListItem } from '@/views/KnowledgeBase/typesV1'
+import type { V1KnowledgeListItem } from '@/views/KnowledgeBase/typesV1';
 import DirectoryToggle from '../DirectoryToggle';
-import RelatedWikiDrawer, { type RelatedWikiDrawerRef } from './RelatedWikiDrawer';
+import DocumentTraceDrawer, { type DocumentTraceDrawerRef } from './DocumentTrace/DocumentTraceDrawer';
 import CreateFolderModal from '../../CreateFolderModal';
 import UploadFileModalV1, { type UploadFileModalV1Ref } from '../../UploadFileModalV1';
-import type { V1DocumentListQuery, V1DocumentsItem } from '../../../typesDocumentV1'
-import { isQaDocument } from '../../../typesDocumentV1'
+import type {
+  V1DocumentListQuery,
+  V1DocumentListResponse,
+  V1DocumentsItem,
+} from '../../../typesDocumentV1';
+import { isQaDocument } from '../../../typesDocumentV1';
 import DocumentDetailDrawer, { type DocumentDetailDrawerRef } from './DocumentDetailDrawer';
-import Tag from '@/components/Tag';
-import { usePermission } from '@/hooks/usePermission'
+import DocumentFilterPopover, { ActiveFilterBar } from './DocumentFilterPopover';
+import DocumentMoveModal from './DocumentMoveModal';
+import {
+  filtersFromQuery,
+  filtersToQueryPatch,
+  type DocumentFilters,
+} from './documentFilters';
+import useDocumentColumns from './hooks/useDocumentColumns';
+import useDocumentBatchActions from './hooks/useDocumentBatchActions';
+import useDocumentListPolling from './hooks/useDocumentListPolling';
 
 export interface PrivateFileWorkspaceRef {
   refreshTable: () => void;
@@ -52,15 +66,6 @@ export interface PrivateFileWorkspaceRef {
 
 /** Default allowed file extensions, aligned with the backend chunk-policy list (lowercase, dot-prefixed). */
 const DEFAULT_ALLOWED_EXTENSIONS = ['.pdf', '.doc', '.docx', '.ppt', '.pptx', '.xls', '.xlsx', '.csv', '.txt', '.md', '.markdown', '.htm', '.html', '.json', '.jsonl', '.ldjson', '.png', '.jpg', '.jpeg', '.gif', '.webp', '.mp3', '.wav', '.mp4', '.mov'];
-
-/** Remove the extension only when it actually sits at the end of the file name, so matching substrings elsewhere are kept */
-const stripFileNameExtension = (fileName: string, fileExt?: string): string => {
-  if (!fileExt) return fileName;
-  const ext = fileExt.startsWith('.') ? fileExt : `.${fileExt}`;
-  return fileName.toLowerCase().endsWith(ext.toLowerCase())
-    ? fileName.slice(0, -ext.length)
-    : fileName;
-};
 
 interface PrivateFileWorkspaceProps {
   knowledgeBase: V1KnowledgeListItem;
@@ -93,10 +98,10 @@ const PrivateFileWorkspace = forwardRef<PrivateFileWorkspaceRef, PrivateFileWork
 }, ref) => {
   const { t } = useTranslation();
   const { hasAction } = usePermission();
-  const { modal, message: messageApi } = App.useApp();
+  const { message: messageApi } = App.useApp();
   const tableRef = useRef<TableRef>(null);
   const documentDetailDrawerRef = useRef<DocumentDetailDrawerRef>(null);
-  const relatedWikiDrawerRef = useRef<RelatedWikiDrawerRef>(null);
+  const documentTraceDrawerRef = useRef<DocumentTraceDrawerRef>(null);
   const createFolderModalRef = useRef<CreateFolderModalRef>(null);
   const uploadFileModalRef = useRef<UploadFileModalV1Ref>(null);
   const uploadRef = useRef<UploadRef>(null);
@@ -107,13 +112,34 @@ const PrivateFileWorkspace = forwardRef<PrivateFileWorkspaceRef, PrivateFileWork
   const syncStartTimeRef = useRef<number | null>(null);
   const [isSyncing, setIsSyncing] = useState(false);
   const [acceptFileTypes, setAcceptFileTypes] = useState<string>(DEFAULT_ALLOWED_EXTENSIONS.join(','));
+  const [rows, setRows] = useState<V1DocumentsItem[]>([]);
+  const [pageVersion, setPageVersion] = useState(0);
+  const [traceDrawerOpen, setTraceDrawerOpen] = useState(false);
   const apiUrl = getDocumentListV1Url(knowledgeBaseId);
-  const tableQuery = useMemo(() => ({ ...query, include_wiki_count: true }), [query]);
-  // Whether the knowledge base index strategy generates Wiki pages; gates the Wiki column.
-  const hasWikiIndex = knowledgeBase.index_strategy === 'wiki' || knowledgeBase.index_strategy === 'rag_wiki';
+  const filters = useMemo(() => filtersFromQuery(query), [query]);
+
+  const handleFiltersChange = useCallback((next: DocumentFilters) => {
+    setQuery((previous) => {
+      const merged = { ...previous, ...filtersToQueryPatch(next) };
+      Object.keys(merged).forEach((key) => {
+        if (merged[key] === undefined) delete merged[key];
+      });
+      return merged;
+    });
+  }, [setQuery]);
+
+  const sortField = query.orderby === 'file_name' ? 'file_name' : 'created_at';
+  const sortDesc = query.desc !== false && query.desc !== 'false';
+
+  const handleSortFieldChange = (value: string) => {
+    setQuery((previous) => ({ ...previous, orderby: value, desc: sortDesc }));
+  };
+
+  const toggleSortOrder = () => {
+    setQuery((previous) => ({ ...previous, orderby: sortField, desc: !sortDesc }));
+  };
 
   const refreshTable = useCallback(() => tableRef.current?.loadData(), []);
-  // File changes should refresh both the file table and the knowledge base detail (doc_num etc.).
   const refreshAfterFileChange = useCallback(() => {
     refreshTable();
     void onRefreshKnowledgeBase(true);
@@ -123,7 +149,6 @@ const PrivateFileWorkspace = forwardRef<PrivateFileWorkspaceRef, PrivateFileWork
     refreshTable();
   }, [apiUrl, refreshTable]);
 
-  // Fetch the upload policy once per knowledge base: the file picker accept list follows the backend `allowed_extensions`.
   useEffect(() => {
     knowledgesChunkPolicy(knowledgeBaseId)
       .then((response) => {
@@ -189,9 +214,7 @@ const PrivateFileWorkspace = forwardRef<PrivateFileWorkspaceRef, PrivateFileWork
     }, undefined, parentPath),
   }));
 
-  // File selection is handled by antd Upload: beforeUpload intercepts the upload and passes the whole batch to the modal.
   const handleBeforeUpload: NonNullable<UploadProps['beforeUpload']> = (file, fileList) => {
-    // When multiple is selected, beforeUpload is called once per file; process the batch only on the first file.
     if (file !== fileList[0]) return false;
 
     const selected: File[] = fileList.map((item) => item as File);
@@ -212,28 +235,56 @@ const PrivateFileWorkspace = forwardRef<PrivateFileWorkspaceRef, PrivateFileWork
     uploadRef.current?.nativeElement?.querySelector('input')?.click();
   };
 
-  const handleRechunking = (item: V1DocumentsItem) => {
+  const handleRechunking = useCallback((item: V1DocumentsItem) => {
     if (hasAction('business.knowledge:save_config')) {
       uploadFileModalRef.current?.handleRechunk(item, knowledgeBaseId);
+      return;
     }
-  };
+    rechunkDocumentV1(item.id)
+      .then((result) => {
+        const status = result.processing.status;
+        if (status === 'dispatch_unknown') {
+          messageApi.warning(t('knowledgeBase.documentTrace.retryDispatchUnknown'));
+        } else if (status === 'dispatch_failed') {
+          messageApi.error(t('knowledgeBase.documentTrace.retryFailed'));
+        } else if (status === 'already_processing') {
+          messageApi.info(t('knowledgeBase.documentTrace.retryAlreadyProcessing'));
+        } else {
+          messageApi.success(t('knowledgeBase.documentTrace.retrySuccess'));
+        }
+        refreshTable();
+      })
+  }, [hasAction, knowledgeBaseId, messageApi, refreshTable, t]);
 
-  const handleDelete = (item: V1DocumentsItem) => {
-    if (!item?.id) return
-    modal.confirm({
-      title: t('common.deleteWarning'),
-      content: t('common.deleteWarningContent', { content: item.file_name }),
-      onOk: async () => {
-        await deleteDocument(item.id as string);
-        messageApi.success(t('common.deleteSuccess'));
-        refreshAfterFileChange();
-      },
-    });
-  };
+  const batch = useDocumentBatchActions({
+    knowledgeBaseId,
+    onAfterChange: refreshAfterFileChange,
+  });
+  const { clearSelection: clearBatchSelection, selectedKeys: batchSelectedKeys, handleSelectionChange, confirmDelete, openMove } = batch;
 
-  const getOptMenuItems = (row: V1DocumentsItem): MenuProps['items'] => {
+  const handleDelete = useCallback((item: V1DocumentsItem) => {
+    if (!item?.id) return;
+    confirmDelete([item]);
+  }, [confirmDelete]);
+
+  const getOptMenuItems = useCallback((row: V1DocumentsItem): MenuProps['items'] => {
     const isQa = isQaDocument(row);
-    const options: MenuProps['items'] = [
+    return [
+      {
+        key: 'trace',
+        label: t('knowledgeBase.documentTrace.viewTrace'),
+        onClick: () => documentTraceDrawerRef.current?.handleOpen(row),
+      },
+      ...(!isQa && hasAction('business.knowledge:reparse') ? [{
+        key: 'rechunking',
+        label: t('knowledgeBase.reparseTitle'),
+        onClick: () => handleRechunking(row),
+      }] : []),
+      ...(hasAction('business.knowledge:save_config') ? [{
+        key: 'move',
+        label: t('knowledgeBase.batch.move'),
+        onClick: () => openMove([row]),
+      }] : []),
       ...(isQa ? [{
         key: 'exportQaPairs',
         label: t('knowledgeBase.exportQaPairs'),
@@ -250,138 +301,57 @@ const PrivateFileWorkspace = forwardRef<PrivateFileWorkspaceRef, PrivateFileWork
         onClick: () => handleDelete(row),
       }] : []),
     ];
-    if (isQa) return options;
-    return [
-      ...(hasAction('business.knowledge:reparse') ? [{
-        key: 'rechunking',
-        label: t('knowledgeBase.reparseTitle'),
-        onClick: () => handleRechunking(row),
-      }] : []),
-      ...options,
-    ];
-  };
+  }, [openMove, handleDelete, handleRechunking, hasAction, t]);
 
-  const columns: ColumnsType<V1DocumentsItem> = [
-    {
-      title: t('knowledgeBase.name'),
-      dataIndex: 'file_name',
-      key: 'file_name',
-      render: (text, record) => {
-        return (
-          <Flex align="center" gap={8} className="rb:min-w-0">
-            <div
-              className={clsx(
-                'rb:size-5 rb:shrink-0 rb:bg-cover',
-                getFileIconClassByExtension(record.file_ext, record.file_name),
-              )}
-            />
-            <span
-              className="rb:min-w-0 rb:cursor-pointer rb:truncate rb:font-medium rb:text-gray-900 rb:hover:underline"
-              onClick={() => documentDetailDrawerRef.current?.handleOpen(record, folderPath)}
-            >
-              {stripFileNameExtension(record.file_name || text, record.file_ext)}
-            </span>
-            {isQaDocument(record) && (
-              <Tag color="warning" size="small">
-                {t('knowledgeBase.legacyQa')}
-              </Tag>
-            )}
-          </Flex>
-        );
-      },
-    },
-    { title: t('knowledgeBase.fileSize'), dataIndex: 'file_size', key: 'file_size', render: (file_size) => formatFileSize(file_size) },
-    {
-      title: t('knowledgeBase.uploadTime'),
-      dataIndex: 'created_at',
-      key: 'created_at',
-      render: (value) => <span>{formatDateTime(value)}</span>,
-    },
-    {
-      title: t('knowledgeBase.wikiColumn'),
-      key: 'wiki',
-      width: 120,
-      render: (_, record) => {
-        // When the index strategy does not include Wiki, the column is fixed to "disabled".
-        if (!hasWikiIndex) {
-          return (
-            <span className="rb:text-gray-500">
-              {t('knowledgeBase.documentWiki.disabled')}
-            </span>
-          );
-        }
-        // Match the prototype: only "Organized · N" is a clickable link; other states are plain gray text
-        const count = record.wiki_count ?? 0;
-        if (count > 0) {
-          return (
-            <button
-              type="button"
-              onClick={() => relatedWikiDrawerRef.current?.handleOpen(record)}
-              className="rb:p-0! rb:border-0 rb:bg-transparent rb:cursor-pointer rb:text-primary-600 rb:whitespace-nowrap rb:hover:underline"
-            >
-              {t('knowledgeBase.documentWiki.ready', { count })}
-            </button>
-          );
-        }
-        return (
-          <span className="rb:text-gray-600">
-            {t('knowledgeBase.documentWiki.pending')}
-          </span>
-        );
-      },
-    },
-    {
-      title: t('knowledgeBase.status'),
-      dataIndex: 'progress',
-      key: 'progress',
-      width: 120,
-      render: (value, record) => (
-        <StatusTag
-          status={record.run === 0 && typeof value === 'number' && value < 0
-            ? 'error' : value === 1 ? 'success' : value === 0 ? 'warning' : 'default'}
-          text={record.run === 0 && typeof value === 'number' && value < 0
-            ? t('knowledgeBase.failed') : value === 1 ? t('knowledgeBase.completed')
-              : value === 0 ? t('knowledgeBase.pending') : t('knowledgeBase.processing')}
-        />
-      ),
-    },
-    {
-      title: t('knowledgeBase.processMsg'),
-      dataIndex: 'progress_msg',
-      key: 'progress_msg',
-      width: 320,
-      render: (value) => {
-        if (!value) return '-';
-        const formattedText = value.replace(/\\n/g, '\n');
-        return (
-          <Tooltip
-            placement="topLeft"
-            title={<pre className="rb:m-0 rb:max-h-50 rb:overflow-y-auto rb:whitespace-pre-wrap">{formattedText}</pre>}
-          >
-            <div className="rb:max-w-80 rb:line-clamp-2 rb:wrap-break-word rb:whitespace-pre-wrap rb:leading-normal">
-              {formattedText}
-            </div>
-          </Tooltip>
-        );
-      },
-    },
-    { title: 'ID', dataIndex: 'id', key: 'id' },
-    ...(hasAction('business.knowledge:download') || hasAction('business.knowledge:delete') || hasAction('business.knowledge:reparse')
-      ? [{
-        title: t('common.operation'),
-        key: 'action',
-        fixed: 'right' as const,
-        width: 100,
-        render: (_: unknown, record: V1DocumentsItem) => (
-          <Space size="middle">
-            <Dropdown menu={{ items: getOptMenuItems(record) }} trigger={['click']}>
-              <MoreOutlined className="rb:text-base rb:font-semibold" />
-            </Dropdown>
-          </Space>
-        ),
-      }]
-      : []),
-  ];
+  const openDetail = useCallback((record: V1DocumentsItem) => {
+    documentDetailDrawerRef.current?.handleOpen(record, folderPath);
+  }, [folderPath]);
+
+  const openTrace = useCallback((record: V1DocumentsItem) => {
+    documentTraceDrawerRef.current?.handleOpen(record);
+  }, []);
+
+  const renderActions = useCallback((record: V1DocumentsItem) => (
+    <Space size="middle">
+      <Dropdown menu={{ items: getOptMenuItems(record) }} trigger={['click']}>
+        <MoreOutlined className="rb:text-base rb:font-semibold" />
+      </Dropdown>
+    </Space>
+  ), [getOptMenuItems]);
+
+  const columns = useDocumentColumns({
+    showActionColumn: hasAction('business.knowledge:download') || hasAction('business.knowledge:delete') || hasAction('business.knowledge:reparse'),
+    onOpenDetail: openDetail,
+    onOpenTrace: openTrace,
+    renderActions,
+  });
+
+  const handleTableLoad = useCallback((response: V1DocumentListResponse) => {
+    const items = Array.isArray(response?.items) ? response.items : [];
+    setRows(items);
+    setPageVersion((version) => version + 1);
+    clearBatchSelection();
+  }, [clearBatchSelection]);
+
+  useDocumentListPolling({
+    kbId: knowledgeBaseId,
+    enabled: Boolean(knowledgeBaseId) && !traceDrawerOpen,
+    tableRef,
+    rows,
+    pageVersion,
+    setRows,
+  });
+
+  const rowSelection: TableProps<V1DocumentsItem>['rowSelection'] = useMemo(() => ({
+    selectedRowKeys: batchSelectedKeys,
+    onChange: handleSelectionChange,
+  }), [batchSelectedKeys, handleSelectionChange]);
+
+  const hasBatchActions = hasAction('business.knowledge:save_config')
+    || hasAction('business.knowledge:delete')
+    || hasAction('business.knowledge:reparse');
+
+  const allCurrentSelected = rows.length > 0 && rows.every((row) => batchSelectedKeys.includes(row.id));
 
   const createItems: MenuProps['items'] = [
     ...(hasAction('business.knowledge:upload') ? [{
@@ -407,19 +377,38 @@ const PrivateFileWorkspace = forwardRef<PrivateFileWorkspaceRef, PrivateFileWork
   return (
     <>
       <Flex vertical gap={16} className="rb:h-full rb:min-w-0 rb:flex-1 rb:pt-3! rb:pr-3!">
-        <Flex align="center" justify="space-between">
-          <Flex align="center" gap={12}>
+        <Flex align="center" justify="space-between" gap={12}>
+          <Flex align="center" gap={10} className="rb:min-w-0 rb:flex-1">
             <DirectoryToggle
               directoryCollapsed={directoryCollapsed}
               onToggleDirectory={onToggleDirectory}
             />
-          </Flex>
-          <Flex align="center" justify="flex-end" gap={12} className="rb:flex-1">
             <SearchInput
+              className="rb:w-60!"
               placeholder={t('knowledgeBase.search')}
               variant="outlined"
               onSearch={(value) => setQuery((previous) => ({ ...previous, keywords: value }))}
             />
+            <DocumentFilterPopover value={filters} onChange={handleFiltersChange} />
+          </Flex>
+          <Flex align="center" gap={8} className="rb:shrink-0">
+            <Flex align="center" gap={4}>
+              <Select
+                aria-label={t('knowledgeBase.filters.sort.label')}
+                style={{ width: 108 }}
+                value={sortField}
+                onChange={handleSortFieldChange}
+                options={[
+                  { value: 'created_at', label: t('knowledgeBase.filters.sort.uploadTime') },
+                  { value: 'file_name', label: t('knowledgeBase.filters.sort.fileName') },
+                ]}
+              />
+              <Button
+                aria-label={t(sortDesc ? 'knowledgeBase.filters.sort.desc' : 'knowledgeBase.filters.sort.asc')}
+                icon={sortDesc ? <SortDescendingOutlined /> : <SortAscendingOutlined />}
+                onClick={toggleSortOrder}
+              />
+            </Flex>
             {isSyncKnowledgeBase ? (
               hasAction('business.knowledge:sync') && (
                 <Button type="primary" loading={isSyncing} onClick={isSyncing ? stopSyncing : handleSync}>
@@ -446,27 +435,108 @@ const PrivateFileWorkspace = forwardRef<PrivateFileWorkspaceRef, PrivateFileWork
           </Flex>
         </Flex>
 
-        <div className="rb:flex-1 rb:overflow-hidden">
-          <Table<V1DocumentsItem, V1DocumentListQuery>
-            ref={tableRef}
-            apiUrl={apiUrl}
-            apiParams={tableQuery as V1DocumentListQuery}
-            columns={columns}
-            rowKey="id"
-            scrollX={1500}
-            fillHeight
-          />
-        </div>
+        <Flex vertical className="rb:flex-1! rb:min-h-0">
+          <ActiveFilterBar value={filters} onChange={handleFiltersChange} />
+          {batch.selectedKeys.length > 0 && (
+            <Flex
+              align="center"
+              justify="space-between"
+              gap={12}
+              className="rb:bg-[#f7f9ff] rb:border-b rb:border-b-[#e8edf9] rb:px-3! rb:py-2!"
+            >
+              <Flex align="center" gap={12} className="rb:min-w-0">
+                <span className="rb:whitespace-nowrap rb:text-[13px] rb:font-medium rb:text-gray-800">
+                  {t('knowledgeBase.batch.selectedCount', { count: batch.selectedKeys.length })}
+                </span>
+                {!allCurrentSelected && rows.length > 0 && (
+                  <Button
+                    type="link"
+                    size="small"
+                    className="rb:px-0! rb:text-[13px]!"
+                    disabled={batch.busy}
+                    onClick={() => batch.handleSelectionChange(rows.map((row) => row.id), rows)}
+                  >
+                    {t('knowledgeBase.batch.selectAllCurrent', { count: rows.length })}
+                  </Button>
+                )}
+                <Button
+                  type="link"
+                  size="small"
+                  className="rb:px-0! rb:text-[13px]!"
+                  disabled={batch.busy}
+                  onClick={batch.clearSelection}
+                >
+                  {t('knowledgeBase.batch.cancelSelection')}
+                </Button>
+              </Flex>
+              <Flex align="center" gap={8} className="rb:shrink-0">
+                {hasAction('business.knowledge:save_config') && (
+                  <Button
+                    icon={<FolderOutlined />}
+                    disabled={batch.busy}
+                    onClick={() => batch.openMove(batch.selectedRows)}
+                  >
+                    {t('knowledgeBase.batch.move')}
+                  </Button>
+                )}
+                {hasAction('business.knowledge:reparse') && (
+                  <Button
+                    icon={<ReloadOutlined />}
+                    disabled={batch.busy}
+                    onClick={() => batch.confirmRechunk(batch.selectedRows)}
+                  >
+                    {t('knowledgeBase.batch.rechunk')}
+                  </Button>
+                )}
+                {hasAction('business.knowledge:delete') && (
+                  <Button
+                    danger
+                    icon={<DeleteOutlined />}
+                    disabled={batch.busy}
+                    onClick={() => batch.confirmDelete(batch.selectedRows)}
+                  >
+                    {t('knowledgeBase.batch.delete')}
+                  </Button>
+                )}
+              </Flex>
+            </Flex>
+          )}
+          <div className="rb:flex-1 rb:min-h-0 rb:overflow-hidden">
+            <Table<V1DocumentsItem, V1DocumentListQuery>
+              ref={tableRef}
+              apiUrl={apiUrl}
+              apiParams={query as V1DocumentListQuery}
+              columns={columns}
+              rowKey="id"
+              rowSelection={hasBatchActions ? rowSelection : undefined}
+              scrollX={1500}
+              fillHeight
+              onLoad={handleTableLoad}
+            />
+          </div>
+        </Flex>
       </Flex>
       <DocumentDetailDrawer
         ref={documentDetailDrawerRef}
         knowledgeBaseId={knowledgeBaseId}
         onStatusChange={refreshTable}
       />
-      <RelatedWikiDrawer
-        ref={relatedWikiDrawerRef}
+      <DocumentTraceDrawer
+        ref={documentTraceDrawerRef}
         knowledgeBaseId={knowledgeBaseId}
+        onRefreshList={refreshTable}
+        onOpenChange={setTraceDrawerOpen}
         onOpenWikiPage={onOpenWikiPage}
+      />
+      <DocumentMoveModal
+        open={batch.moveOpen}
+        knowledgeBaseId={knowledgeBaseId}
+        count={batch.moveCount}
+        documentName={batch.moveSingle ? batch.moveName : undefined}
+        currentPath={folderPath.map((item) => item.name).join(' / ')}
+        loading={batch.busy}
+        onCancel={batch.closeMove}
+        onConfirm={batch.confirmMove}
       />
       <UploadFileModalV1
         ref={uploadFileModalRef}

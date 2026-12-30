@@ -9,12 +9,14 @@ import RbModal from '@/components/RbModal'
 import kbIcon from '@/assets/images/knowledgeBase/knowledge-management.png';
 // import robotIcon from '@/assets/images/knowledgeBase/robot.png';
 import { getSpaceList, shareKnowledgeBase } from '@/api/knowledgeBase';
+import { usePermission } from '@/hooks/usePermission';
 import { NoData } from './noData';
 import type { SpaceItem } from '@/views/KnowledgeBase/types';
 // import { formatDateTime } from '@/utils/format';
 const ShareModal = forwardRef<ShareModalRef,ShareModalRefProps>(({ handleShare: onShare }, ref) => {
   const { t } = useTranslation();
   const { message: messageApi } = App.useApp()
+  const { hasAction } = usePermission();
   const [visible, setVisible] = useState(false);
   const [loading, setLoading] = useState(false)
   const [curIndex, setCurIndex] = useState(-1);
@@ -39,6 +41,10 @@ const ShareModal = forwardRef<ShareModalRef,ShareModalRefProps>(({ handleShare: 
     setSpaceList(filteredItems as SpaceItem[]);
   }
   const handleShare = async() => {
+    if (!hasAction('business.knowledge:share')) {
+      messageApi.warning(t('common.permissionDenied'));
+      return;
+    }
     // Get all data with checked = true
     const checkedItems = spaceList.filter(item => item.is_active);
     // Get currently selected item (corresponding to curIndex)

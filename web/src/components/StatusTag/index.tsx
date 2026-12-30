@@ -13,7 +13,7 @@
  * @component
  */
 
-import { type FC } from 'react'
+import { type FC, type ReactNode } from 'react'
 import { Tag, Flex } from 'antd';
 import clsx from 'clsx';
 
@@ -22,7 +22,7 @@ export interface StatusTagProps {
   /** Status type determining the indicator color */
   status: 'success' | 'error' | 'warning' | 'default' | 'lightBlue' | 'purple',
   /** Text to display in the tag */
-  text: string;
+  text: ReactNode;
   circle?: boolean;
   size?: 'small' | 'default';
   strokeColor?: string;
