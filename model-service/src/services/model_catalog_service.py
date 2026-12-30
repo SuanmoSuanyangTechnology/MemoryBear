@@ -16,6 +16,10 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from ..errors import BizCode, BusinessException
+from ..infrastructure.redis_cache import (
+    invalidate_runtime_model_info_batch,
+    invalidate_workspace_model_options,
+)
 from ..models.model_supply import ModelCatalogSyncItem, ModelCatalogSyncJob, ModelPriceVersion
 from ..models.models_model import ModelBase, ModelConfig, ModelType
 from ..sensitive import SensitiveDataFilter
@@ -320,7 +324,10 @@ def serialize_catalog_model(
         "provider_type": metadata.get("provider_type"),
         "display_protocol": metadata.get("display_protocol"),
         "is_official": bool(getattr(model, "is_official", False)),
+        "is_deprecated": bool(getattr(model, "is_deprecated", False)),
         "listing_status": _listing_status(model),
+        "upstream_missing_at": to_timestamp_ms(getattr(model, "upstream_missing_at", None)),
+        "listing_block_reason": _listing_block_reason(model, price_version),
         "context_length": getattr(model, "context_length", None),
         "max_input_tokens": None,
         "max_output_tokens": getattr(model, "max_output_tokens", None),
@@ -343,6 +350,57 @@ def serialize_catalog_model(
         ),
         "lifecycle": metadata.get("lifecycle"),
     }
+
+
+def _listing_block_reason(
+    model: ModelBase, price_version: ModelPriceVersion | None
+) -> str | None:
+    if _listing_status(model) == "listed":
+        return None
+    error = ModelCatalogService._listing_eligibility_error(model)
+    if error is None:
+        error = ModelCatalogService._listing_price_error(model, price_version)
+    return error.message if error is not None else None
+
+
+def _mark_catalog_offline(model: ModelBase, now: datetime) -> bool:
+    """Upstream removed/retired model: unlist and deprecate it automatically."""
+
+    changed = False
+    if _listing_status(model) != "not_listed":
+        model.listing_status = "not_listed"
+        changed = True
+    if not bool(getattr(model, "is_deprecated", False)):
+        model.is_deprecated = True
+        changed = True
+    if changed:
+        model.updated_at = now
+    return changed
+
+
+def _invalidate_catalog_runtime_caches(
+    db: Session, model_ids: set[uuid.UUID]
+) -> None:
+    if not model_ids:
+        return
+    try:
+        rows = (
+            db.query(ModelConfig.id, ModelConfig.tenant_id)
+            .filter(ModelConfig.model_id.in_(list(model_ids)))
+            .all()
+        )
+        config_ids = [row[0] for row in rows]
+        if not config_ids:
+            return
+        invalidate_runtime_model_info_batch(config_ids)
+        by_tenant: dict[uuid.UUID, list[uuid.UUID]] = {}
+        for config_id, tenant_id in rows:
+            if tenant_id is not None:
+                by_tenant.setdefault(tenant_id, []).append(config_id)
+        for tenant_id, ids in by_tenant.items():
+            invalidate_runtime_model_info_batch(ids, tenant_id)
+    except Exception:
+        logger.warning("Catalog sync runtime cache invalidation failed", exc_info=True)
 
 
 def _entry_signature(entry: PreparedCatalogEntry) -> dict[str, Any]:
@@ -700,6 +758,7 @@ class ModelCatalogService:
         db.commit()
         db.refresh(model)
         updated_at_ms = to_timestamp_ms(model.updated_at)
+        invalidate_workspace_model_options((), public_catalog_changed=True)
         if model.listing_status == "listed" and bool(model.is_official):
             try:
                 from .model_plaza_service import ModelPlazaService
@@ -827,6 +886,7 @@ class ModelCatalogService:
             )
         if listed_ids or unlisted_ids:
             db.commit()
+            invalidate_workspace_model_options((), public_catalog_changed=True)
             if official_ids:
                 try:
                     from .model_plaza_service import ModelPlazaService
@@ -1081,7 +1141,7 @@ class ModelCatalogSyncService:
         *,
         actor_id: uuid.UUID | None,
         now: datetime,
-    ) -> None:
+    ) -> bool:
         """Auto-price and auto-list synced official models without overriding manual state."""
         candidates = [
             model
@@ -1091,7 +1151,7 @@ class ModelCatalogSyncService:
             and getattr(model, "upstream_catalog_id", None) is not None
         ]
         if not candidates:
-            return
+            return False
         ids = [model.id for model in candidates]
         priced_ids = {
             row[0]
@@ -1137,6 +1197,7 @@ class ModelCatalogSyncService:
             priced_ids.add(model.id)
             effective_versions[model.id] = row
 
+        listed_any = False
         for model in candidates:
             if _listing_status(model) == "listed":
                 continue
@@ -1158,6 +1219,8 @@ class ModelCatalogSyncService:
             model.listed_at = now
             model.listed_by = actor_id
             model.updated_at = now
+            listed_any = True
+        return listed_any
 
     @staticmethod
     def apply_prepared(
@@ -1218,6 +1281,7 @@ class ModelCatalogSyncService:
         cost_changed_models: list[ModelBase] = []
         official_candidates: list[ModelBase] = []
         mirror_changed_models: list[ModelBase] = []
+        state_changed_model_ids: set[uuid.UUID] = set()
         deferred_items: list[dict[str, Any]] = []
 
         for entry in entries:
@@ -1257,6 +1321,8 @@ class ModelCatalogSyncService:
                     continue
                 model = ModelCatalogSyncService._new_model(entry, now)
                 db.add(model)
+                if ModelCatalogService._upstream_unavailable(model):
+                    _mark_catalog_offline(model, now)
                 by_upstream[entry.upstream_catalog_id] = model
                 by_pair[(model.name, model.provider)] = model
                 if bool(getattr(model, "is_official", False)):
@@ -1277,6 +1343,10 @@ class ModelCatalogSyncService:
             recovered = getattr(existing, "upstream_missing_at", None) is not None
             has_changed = recovered or _model_signature(existing) != _entry_signature(entry)
             if not has_changed:
+                if ModelCatalogService._upstream_unavailable(existing):
+                    if _mark_catalog_offline(existing, now):
+                        state_changed_model_ids.add(existing.id)
+                        existing.updated_at = now
                 existing.cost_synced_at = now
                 if bool(getattr(existing, "is_official", False)):
                     official_candidates.append(existing)
@@ -1285,7 +1355,18 @@ class ModelCatalogSyncService:
             old_cost_signature = pricing_signature(getattr(existing, "cost_prices", None))
             old_billing_type = getattr(existing, "billing_type", None)
             before_snapshot = _model_snapshot(existing, previous_version)
+            was_upstream_offline = (
+                getattr(existing, "upstream_missing_at", None) is not None
+                or ModelCatalogService._upstream_unavailable(existing)
+            )
             _apply_entry_to_model(existing, entry, now)
+            if ModelCatalogService._upstream_unavailable(existing):
+                if _mark_catalog_offline(existing, now):
+                    state_changed_model_ids.add(existing.id)
+            elif was_upstream_offline and bool(getattr(existing, "is_deprecated", False)):
+                existing.is_deprecated = False
+                existing.updated_at = now
+                state_changed_model_ids.add(existing.id)
             mirror_changed_models.append(existing)
             if bool(getattr(existing, "is_official", False)):
                 official_candidates.append(existing)
@@ -1316,6 +1397,9 @@ class ModelCatalogSyncService:
             if model.upstream_catalog_id in seen_upstream_ids:
                 continue
             if getattr(model, "upstream_missing_at", None) is not None:
+                if _mark_catalog_offline(model, now):
+                    state_changed_model_ids.add(model.id)
+                    model.updated_at = now
                 continue
             missing += 1
             deferred_items.append(
@@ -1328,6 +1412,8 @@ class ModelCatalogSyncService:
                 }
             )
             model.upstream_missing_at = now
+            if _mark_catalog_offline(model, now):
+                state_changed_model_ids.add(model.id)
             model.updated_at = now
 
         db.flush()
@@ -1335,7 +1421,7 @@ class ModelCatalogSyncService:
         ModelPricingService.record_cost_changes_batch(
             db, cost_changed_models, current_versions, now=now
         )
-        ModelCatalogSyncService._auto_configure_official_models(
+        auto_listed = ModelCatalogSyncService._auto_configure_official_models(
             db,
             official_candidates,
             current_versions,
@@ -1355,6 +1441,9 @@ class ModelCatalogSyncService:
         job.lease_owner = None
         job.lease_until = None
         db.commit()
+        if auto_listed or state_changed_model_ids:
+            invalidate_workspace_model_options((), public_catalog_changed=True)
+            _invalidate_catalog_runtime_caches(db, state_changed_model_ids)
         if official_public_ids:
             try:
                 from .model_plaza_service import ModelPlazaService

@@ -6,6 +6,7 @@ from typing import Any, Dict, List, Optional, Tuple
 from sqlalchemy import and_, case, or_, select, tuple_, update
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import Session, joinedload
+from sqlalchemy.sql.elements import ColumnElement
 
 from ..errors import BizCode, BusinessException
 from ..models.models_model import (
@@ -63,6 +64,26 @@ _VISIBLE_CONFIG = and_(
     ModelConfig.custom_removed_at.is_(None),
     or_(ModelConfig.custom_channel_id.is_(None), ModelConfig.type != ""),
 )
+
+
+def listed_or_unmanaged_filter() -> ColumnElement[bool]:
+    """Tenant-visible model configs: listed catalog models plus unmanaged configs.
+
+    TE listing_status only governs the SpeedBear managed catalog. Custom models,
+    composite models and legacy provider presets keep their previous visibility.
+    """
+    return or_(
+        ModelConfig.model_id.is_(None),
+        ModelConfig.model_base.has(
+            or_(
+                and_(
+                    ModelBase.provider != ModelProvider.SPEEDBEAR.value,
+                    ModelBase.upstream_catalog_id.is_(None),
+                ),
+                ModelBase.listing_status == "listed",
+            )
+        ),
+    )
 
 
 def _type_filter(types: Sequence[str]):
@@ -236,7 +257,7 @@ class ModelConfigRepository:
 
         try:
             # 构建查询条件
-            filters = [_VISIBLE_CONFIG]
+            filters = [_VISIBLE_CONFIG, listed_or_unmanaged_filter()]
 
             # 添加租户过滤（查询本租户的模型或公开模型）
             if tenant_id:
@@ -293,7 +314,7 @@ class ModelConfigRepository:
         
         try:
             # 构建查询条件
-            filters = [_VISIBLE_CONFIG]
+            filters = [_VISIBLE_CONFIG, listed_or_unmanaged_filter()]
             
             # 添加租户过滤（查询本租户的模型或公开模型）
             if tenant_id:

@@ -27,7 +27,8 @@ const BannersInner: FC<{ className?: string }> = ({ className }) => {
     dismissModals,
     markModalsRead,
     setScope,
-    teardownRealtime,
+    acquireRealtimeHost,
+    releaseRealtimeHost,
   } = useNotification();
 
   const [currentIndex, setCurrentIndex] = useState(0);
@@ -35,17 +36,19 @@ const BannersInner: FC<{ className?: string }> = ({ className }) => {
 
   const scopeKey = buildNotificationScopeKey(user as Record<string, unknown>);
 
+  // Keep realtime alive across brief layout transitions (e.g. AuthLayout <-> AuthSpaceLayout
+  // or route-guard Spin flicker) while still tearing down when leaving authenticated layouts.
+  useEffect(() => {
+    acquireRealtimeHost();
+    return () => {
+      releaseRealtimeHost();
+    };
+  }, [acquireRealtimeHost, releaseRealtimeHost]);
+
   // Bind realtime lifecycle & cross-tab scope to current tenant + account
   useEffect(() => {
     setScope(scopeKey);
   }, [scopeKey, setScope]);
-
-  // Tear down realtime when the layout host unmounts
-  useEffect(() => {
-    return () => {
-      teardownRealtime();
-    };
-  }, [teardownRealtime]);
 
   // Clamp modal page index whenever the pending modal queue shrinks or resets
   useEffect(() => {

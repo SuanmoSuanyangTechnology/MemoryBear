@@ -35,6 +35,10 @@
       "model": "模型"
     },
     "invoke": {
+      "sampling": "上游模型要求 {field} 为 {value}，请检查采样参数或省略该参数。",
+      "sampling_unsupported": "上游模型不支持当前的 {field} 设置，请调整或省略该参数。",
+      "unavailable": "上游模型已下架或不可用，请切换模型。",
+      "pricing_group": "当前计费分组不支持该模型，请切换模型或联系管理员。",
       "quota_tenant": "租户余额不足，请充值后再试",
       "quota_project": "项目可用额度不足，请调整项目预算后再试",
       "quota_api_key": "当前 API Key 额度已用完，请更换密钥或联系管理员",

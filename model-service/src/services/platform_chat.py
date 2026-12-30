@@ -77,15 +77,114 @@ def chat_request(
     return httpx.Request("POST", str(base).rstrip("/") + "/api/v1/chat/completions", json=body)
 
 
+_STATUS_ECHO = re.compile(r"\d{3}")
+_CODE_MAX = 128
+
+
+def safe_request_id(value: object, key: str) -> str | None:
+    if (
+        isinstance(value, str)
+        and re.fullmatch(r"[\w.-]{1,128}", value, re.ASCII)
+        and (not key or key not in value)
+    ):
+        return value
+    return None
+
+
+def safe_provider_code(value: object, key: str) -> str | None:
+    if not isinstance(value, str):
+        return None
+    code = value.strip()
+    if (
+        not code
+        or len(code) > _CODE_MAX
+        or not code.isprintable()
+        or (key and key in code)
+        or _STATUS_ECHO.fullmatch(code)
+    ):
+        return None
+    return code
+
+
+def _provider_code(body: object) -> str | None:
+    if not isinstance(body, dict):
+        return None
+    containers: list[dict] = []
+    error = body.get("error")
+    if isinstance(error, dict):
+        containers.append(error)
+    containers.append(body)
+    for name in ("data", "detail"):
+        nested = body.get(name)
+        if isinstance(nested, dict):
+            containers.append(nested)
+    for container in containers:
+        for name in ("error_code", "code"):
+            code = container.get(name)
+            if isinstance(code, str):
+                stripped = code.strip()
+                if stripped and not _STATUS_ECHO.fullmatch(stripped):
+                    return stripped
+    return None
+
+
+def _safe_request_id(key: str, *values: object) -> str | None:
+    for value in values:
+        safe = safe_request_id(value, key)
+        if safe is not None:
+            return safe
+    return None
+
+
+def _upstream_failure(
+    message: str, *, provider_code: str | None, provider_request_id: str | None
+) -> ValueError:
+    failure = ValueError(message)
+    if provider_code is not None:
+        failure.provider_code = provider_code
+    if provider_request_id is not None:
+        failure.provider_request_id = provider_request_id
+    return failure
+
+
 class UpstreamStatus(Exception):
     """只保留分类所需的机器字段，不传递响应正文和鉴权头。"""
 
-    def __init__(self, status: int, body: object) -> None:
+    def __init__(
+        self,
+        status: int,
+        body: object,
+        *,
+        provider_request_id: str | None = None,
+        provider_code: str | None = None,
+        key: str = "",
+    ) -> None:
         super().__init__(status)
         self.status_code = status
         error = body.get("error") if isinstance(body, dict) else None
         code = error.get("error_code") if isinstance(error, dict) else None
         self.error_code = code.strip() if isinstance(code, str) else None
+        self.provider_code = safe_provider_code(
+            provider_code or self.error_code or _provider_code(body), key
+        )
+        self.provider_request_id = provider_request_id
+        self.sampling: tuple[str, str | None] | None = None
+        message = error.get("message") if isinstance(error, dict) else None
+        if status == 400 and self.error_code == "INVALID_REQUEST" and isinstance(message, str):
+            match = re.fullmatch(
+                r"invalid (temperature|top_p): only ([0-2](?:\.[0-9]{1,6})?) "
+                r"is allowed for this model",
+                message,
+            )
+            if match:
+                self.sampling = (match[1], match[2])
+            elif match := re.fullmatch(
+                r"Parameter '(temperature|top_p)'=[0-2](?:\.[0-9]{1,6})? "
+                r"is not supported for [a-zA-Z0-9_.-]{1,128} model\.",
+                message,
+            ):
+                # 上游回显的数值可能与出站值不同，只提示参数名。
+                self.sampling = (match[1], None)
 
 
 @dataclass
@@ -97,14 +196,19 @@ class InferenceResult:
     input_tokens: int | None = None
     output_tokens: int | None = None
     receipt: dict[str, str | int] = field(default_factory=dict)
+    provider_code: str | None = None
+    provider_request_id: str | None = None
 
     def keep_request_id(self, request_id: object, key: str) -> None:
-        if (
-            isinstance(request_id, str)
-            and re.fullmatch(r"[\w.-]{1,128}", request_id, re.ASCII)
-            and key not in request_id
-        ):
-            self.receipt["request_id"] = request_id
+        safe = safe_request_id(request_id, key)
+        if safe is not None:
+            self.receipt["request_id"] = safe
+            self.provider_request_id = safe
+
+    def keep_provider_code(self, code: object, key: str) -> None:
+        safe = safe_provider_code(code, key)
+        if safe is not None and self.provider_code is None:
+            self.provider_code = safe
 
 
 def _known(tokens: dict[str, Any], *names: str) -> int | None:
@@ -191,11 +295,14 @@ def _parse_modality_usage(
         result.receipt["reason"] = "invalid_modality_usage"
         return
     image_video_in = image_in + video_in
-    text_only_out = text_out + reasoning_out
     multimodal_out = image_out + video_out
+    # 上游可能将推理量包含在文本中，也可能单列；以扣除非文本后的总量校验两种口径。
+    text_only_out = outgoing - multimodal_out - audio_out if outgoing is not None else None
     if (
         text_in + audio_in + image_video_in != incoming
-        or text_only_out + multimodal_out + audio_out != outgoing
+        or text_only_out is None
+        or reasoning_out > text_only_out
+        or text_only_out not in (text_out, text_out + reasoning_out)
     ):
         result.receipt["reason"] = "conflicting_modality_usage"
         return
@@ -350,11 +457,30 @@ def inference_result(
         raw = response.json()
     except ValueError:
         raw = {}
+    error_body = raw.get("error") if isinstance(raw, dict) else None
+    request_id = _safe_request_id(
+        key,
+        response.headers.get("x-request-id"),
+        raw.get("id") if isinstance(raw, dict) else None,
+        raw.get("request_id") if isinstance(raw, dict) else None,
+        error_body.get("request_id") if isinstance(error_body, dict) else None,
+    )
     if not response.is_success:
-        result.error = UpstreamStatus(response.status_code, raw)
+        result.error = UpstreamStatus(
+            response.status_code, raw, provider_request_id=request_id, key=key
+        )
+        result.provider_code = result.error.provider_code
+        result.provider_request_id = result.error.provider_request_id
     if not isinstance(raw, dict):
         raw = {}
-    result.keep_request_id(response.headers.get("x-request-id") or raw.get("id"), key)
+    result.keep_request_id(request_id, key)
+    result.keep_provider_code(_provider_code(raw), key)
+    if response.is_success and raw.get("error") is not None and result.error is None:
+        result.error = _upstream_failure(
+            "provider error response",
+            provider_code=result.provider_code,
+            provider_request_id=result.provider_request_id,
+        )
     if not isinstance(params, LLMParams):
         _input_usage(result, raw.get("usage"), fields)
         if response.is_success and raw.get("error") is None:
@@ -515,6 +641,8 @@ async def read_stream(
     result.keep_request_id(response.headers.get("x-request-id"), key)
     tails: dict[str, str] = {}
     pending_usage = False
+    saw_content = False
+    stopped = False
 
     def check_piece(field: str, piece: str | None) -> None:
         if not piece:
@@ -551,10 +679,18 @@ async def read_stream(
             raise ValueError("invalid stream")
         if "request_id" not in result.receipt:
             result.keep_request_id(raw.get("id"), key)
-        if raw.get("usage") is not None:
+        if "request_id" not in result.receipt:
+            result.keep_request_id(raw.get("request_id"), key)
+        result.keep_provider_code(_provider_code(raw), key)
+        minimax = mode == "cumulative" and raw.get("model") in ("minimax-m3", "minimax-m3.1-flash")
+        usage = raw.get("usage")
+        # 中间分片的全零占位不代表实耗，仍需要后续完整累计帧才能计费。
+        if minimax and usage == {"total_tokens": 0, "total_characters": 0}:
+            usage = None
+        if usage is not None:
             _stream_usage(
                 result,
-                raw["usage"],
+                usage,
                 mode,
                 require_modality=billing_type == "omni",
             )
@@ -562,15 +698,37 @@ async def read_stream(
             if mode != "delta":
                 pending_usage = False
         if event == "error" or raw.get("error") is not None:
-            raise ValueError("provider stream error")
+            raise _upstream_failure(
+                "provider stream error",
+                provider_code=result.provider_code,
+                provider_request_id=result.provider_request_id,
+            )
         # 部分网关的尾帧只有 usage，未返回实耗时也可能发送空占位。
         if "usage" in raw and raw.get("choices") in (None, []):
             continue
-        message = _chunk(raw["choices"][0])
+        # Kimi 在 stop 和最终用量之间可能还有一帧不带 usage 的空 choices。
+        if stopped and raw.get("model") == "kimi-k3" and raw.get("choices") == []:
+            continue
+        choice = raw["choices"][0]
+        # MiniMax 在 stop 分片之后重发完整回答。上面已读取用量，不能再次输出正文。
+        if (
+            minimax
+            and stopped
+            and saw_content
+            and raw.get("object") == "chat.completion"
+            and "delta" not in choice
+            and isinstance(choice.get("message"), dict)
+            and choice.get("finish_reason") == "stop"
+            and raw.get("base_resp", {}).get("status_code", 0) == 0
+        ):
+            continue
+        message = _chunk(choice)
+        stopped = choice.get("finish_reason") == "stop"
         content = message["content"]
+        saw_content = saw_content or bool(content)
         reasoning = message["additional_kwargs"].get("reasoning_content")
         tools = message["tool_call_chunks"]
-        if raw.get("usage") is None and (content or reasoning or tools):
+        if usage is None and (content or reasoning or tools):
             pending_usage = True
         if isinstance(content, str):
             check_piece("content", content)

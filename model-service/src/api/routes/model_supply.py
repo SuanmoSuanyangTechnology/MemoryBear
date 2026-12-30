@@ -5,7 +5,7 @@ from __future__ import annotations
 import uuid
 from typing import Annotated, Any
 
-from fastapi import APIRouter, BackgroundTasks, Depends, Query
+from fastapi import APIRouter, BackgroundTasks, Depends, Query, Request
 from sqlalchemy.orm import Session
 
 from ...api.schemas.model_supply import (
@@ -16,6 +16,7 @@ from ...api.schemas.model_supply import (
     PriceUpdateRequest,
     WorkspaceDefaultResolveRequest,
 )
+from ...errors import BusinessException, code_name, http_status_for
 from ...services import model_default_service
 from ...services.model_catalog_service import (
     ModelCatalogService,
@@ -25,7 +26,8 @@ from ...services.model_catalog_service import (
 )
 from ...services.model_pricing_service import ModelPricingService, serialize_price_version
 from ..dependencies import Principal, get_principal, get_runtime, get_sync_db
-from ..schemas.common import success
+from ..error_handlers import render_error
+from ..schemas.common import fail, success
 from ..schemas.response_schema import ApiResponse
 
 platform_router = APIRouter(prefix="/platform", tags=["Platform Model Supply"])
@@ -164,16 +166,26 @@ def set_catalog_model_listing(
     body: ListingUpdateRequest,
     db: DbSession,
     principal: Caller,
+    request: Request,
 ):
-    return success(
-        data=ModelCatalogService.set_listing(
+    try:
+        data = ModelCatalogService.set_listing(
             db,
             model_id=model_id,
             listing_status=body.listing_status,
             actor_id=principal.actor_id,
-        ),
-        msg="模型上架状态更新成功",
-    )
+        )
+    except BusinessException as exc:
+        numeric = int(exc.code)
+        return render_error(
+            request,
+            status_code=http_status_for(numeric),
+            content=fail(numeric, exc.message),
+            error_code=code_name(numeric),
+            message=exc.message,
+            exception=exc,
+        )
+    return success(data=data, msg="模型上架状态更新成功")
 
 
 @platform_router.post("/models/batch-listing", response_model=ApiResponse)
