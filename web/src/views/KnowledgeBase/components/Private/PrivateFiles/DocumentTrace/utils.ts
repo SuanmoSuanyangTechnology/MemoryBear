@@ -1,3 +1,4 @@
+import { isAxiosError } from 'axios';
 import type {
   DocumentStageCode,
   DocumentStatus,
@@ -41,8 +42,18 @@ const STAGE_ORDER: Array<{ code: DocumentStageCode; id: TraceStageId; nameKey: T
   { code: 'postprocess', id: 'postprocess', nameKey: 'postprocess' },
 ];
 
-const GROUP_ORDER: TraceOutputKey[] = ['wiki', 'faq', 'graph'];
+/** Keep graph ahead of potentially long Wiki/FAQ lists so graph timing stays visible. */
+const GROUP_ORDER: TraceOutputKey[] = ['graph', 'wiki', 'faq'];
 const FAILURE_DETAIL_CODES = ['wiki_failed', 'wiki_partial_failed', 'faq_failed', 'faq_partial_failed', 'graph_failed'];
+
+/** Whether an error indicates the document was deleted or access was revoked (401/403/404 or legacy codes). */
+export const isInaccessibleError = (error: unknown): boolean => {
+  const status = isAxiosError(error) ? error.response?.status : undefined;
+  const code = isAxiosError(error)
+    ? (error.response?.data as { code?: number } | undefined)?.code
+    : (error as { code?: number } | undefined)?.code;
+  return status === 401 || status === 403 || status === 404 || code === 3001 || code === 4003 || code === 4004;
+};
 
 const toRowStatus = (status?: ProcessingStageStatus | null): TraceRowStatus => {
   if (!status) return 'unrecorded';
@@ -62,11 +73,13 @@ const parseTime = (value?: string | number | null): number | undefined => {
   return Number.isNaN(parsed) ? undefined : parsed;
 };
 
-/** Resolve a row's absolute start/end from API timestamps, falling back to duration when end is missing. */
+/** Resolve a row's absolute start/end from API timestamps, falling back to duration or current time when running. */
 const resolveSpan = (
   startedAt?: string | number | null,
   endedAt?: string | number | null,
   durationMs?: number | null,
+  running = false,
+  now?: number,
 ): { startAtMs?: number; endAtMs?: number } => {
   const startAtMs = parseTime(startedAt);
   const ended = parseTime(endedAt);
@@ -79,6 +92,9 @@ const resolveSpan = (
   }
   if (ended !== undefined && hasDuration) {
     return { startAtMs: ended - Math.max(durationMs, 0), endAtMs: ended };
+  }
+  if (startAtMs !== undefined && running && now !== undefined) {
+    return { startAtMs, endAtMs: Math.max(now, startAtMs) };
   }
   if (startAtMs !== undefined) return { startAtMs };
   return {};
@@ -93,15 +109,17 @@ const findChild = (stage: ApiTraceStage | undefined, code: string): TraceStageCh
 const buildDetailItems = (
   details: Array<TraceWikiPageDetail | TraceFaqBatchDetail>,
   batch: boolean,
+  now?: number,
 ): TraceOutputItem[] => details.map((detail, index) => {
   const questions = batch ? ((detail as TraceFaqBatchDetail).questions ?? []).filter(Boolean) : [];
-  const span = resolveSpan(detail.started_at, detail.ended_at, detail.duration_ms);
+  const status = toRowStatus(detail.status);
+  const span = resolveSpan(detail.started_at, detail.ended_at, detail.duration_ms, status === 'running' || status === 'retry_wait', now);
   const jobId = batch ? (detail as TraceFaqBatchDetail).job_id : undefined;
   return {
     id: detail.page_id || jobId || `item-${index}`,
     title: detail.title || '—',
     pageId: detail.page_id || undefined,
-    status: toRowStatus(detail.status),
+    status,
     ...span,
     durationMs: typeof detail.duration_ms === 'number' ? detail.duration_ms : undefined,
     questions,
@@ -129,7 +147,11 @@ const mentionStatus = (statusDetail: string | null | undefined, key: TraceOutput
   return undefined;
 };
 
-const buildGroups = (trace: V1DocumentTrace, postprocessStage: ApiTraceStage | undefined): TraceOutputGroup[] => {
+const buildGroups = (
+  trace: V1DocumentTrace,
+  postprocessStage: ApiTraceStage | undefined,
+  now?: number,
+): TraceOutputGroup[] => {
   const details = trace.postprocess_details;
   const wikiPages = details?.wiki_pages ?? [];
   const faqBatches = details?.faq_batches ?? [];
@@ -143,9 +165,35 @@ const buildGroups = (trace: V1DocumentTrace, postprocessStage: ApiTraceStage | u
       : key === 'faq'
         ? faqBatches
         : [];
-    if (!child && !stateStatus && !mention && groupDetails.length === 0) return [];
+    const wikiMapChild = key === 'wiki'
+      ? child?.children?.find((step) => step.code === 'wiki_map')
+      : undefined;
+    if (!child && !stateStatus && !mention && groupDetails.length === 0 && !wikiMapChild) return [];
 
-    const items = key === 'graph' ? [] : buildDetailItems(groupDetails, key === 'faq');
+    const items: TraceOutputItem[] = [];
+    if (wikiMapChild) {
+      const mapStatus = toRowStatus(wikiMapChild.status);
+      const mapSpan = resolveSpan(
+        wikiMapChild.started_at,
+        wikiMapChild.ended_at,
+        wikiMapChild.duration_ms,
+        mapStatus === 'running' || mapStatus === 'retry_wait',
+        now,
+      );
+      items.push({
+        id: 'wiki_map',
+        title: '',
+        status: mapStatus,
+        ...mapSpan,
+        durationMs: typeof wikiMapChild.duration_ms === 'number' ? wikiMapChild.duration_ms : undefined,
+        questions: [],
+        isWikiMap: true,
+        tooltipHintKey: 'mapTimeBasis',
+      });
+    }
+    if (key !== 'graph') {
+      items.push(...buildDetailItems(groupDetails, key === 'faq', now));
+    }
     const status = child?.status
       ? toRowStatus(child.status)
       : stateStatus
@@ -153,7 +201,13 @@ const buildGroups = (trace: V1DocumentTrace, postprocessStage: ApiTraceStage | u
         : mention
           ? toRowStatus(mention)
           : aggregateItemsStatus(items);
-    const span = resolveSpan(child?.started_at, child?.ended_at, child?.duration_ms);
+    const span = resolveSpan(
+      child?.started_at,
+      child?.ended_at,
+      child?.duration_ms,
+      status === 'running' || status === 'retry_wait',
+      now,
+    );
     const group: TraceOutputGroup = {
       id: key,
       tagKey: key,
@@ -371,9 +425,10 @@ const computeEndAtMs = (
 /** Build the timeline view model from GET /knowledges/v1/{kb_id}/documents/{document_id}/trace. */
 export const buildDocumentTrace = (trace: V1DocumentTrace): DocumentTrace => {
   const apiStages = trace.stages ?? [];
+  const now = parseTime(trace.server_time) ?? Date.now();
   const origin = computeOrigin(trace);
   const postprocessStage = findStage(apiStages, 'postprocess');
-  const postprocessGroups = buildGroups(trace, postprocessStage);
+  const postprocessGroups = buildGroups(trace, postprocessStage, now);
   const postprocessStatus = resolvePostprocessStatus(trace);
 
   const stages: TraceStage[] = STAGE_ORDER.map(({ code, id, nameKey }) => {
@@ -381,14 +436,22 @@ export const buildDocumentTrace = (trace: V1DocumentTrace): DocumentTrace => {
     if (!apiStage) {
       return { id, code, nameKey, status: 'unrecorded', groups: [] };
     }
-    const span = resolveSpan(apiStage.started_at, apiStage.ended_at, apiStage.duration_ms);
+    const status = toRowStatus(apiStage.status);
+    const span = resolveSpan(
+      apiStage.started_at,
+      apiStage.ended_at,
+      apiStage.duration_ms,
+      status === 'running' || status === 'retry_wait',
+      now,
+    );
     return {
       id,
       code,
       nameKey,
-      status: toRowStatus(apiStage.status),
+      status,
       ...span,
       durationMs: typeof apiStage.duration_ms === 'number' ? apiStage.duration_ms : undefined,
+      attemptCount: apiStage.attempt_count,
       detailKey: apiStage.status === 'disabled' ? 'multimodalDisabled' : undefined,
       disabled: apiStage.status === 'disabled',
       groups: id === 'postprocess' ? postprocessGroups : [],

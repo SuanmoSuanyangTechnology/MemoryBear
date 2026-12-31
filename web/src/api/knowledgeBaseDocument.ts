@@ -1,5 +1,5 @@
 /** Knowledge base document v1 API wrapper (admin-side paths uniformly carry the /api prefix, provided by request's baseURL) */
-import type { AxiosProgressEvent } from 'axios';
+import type { AxiosProgressEvent, AxiosRequestConfig } from 'axios';
 
 import { request } from '@/utils/request';
 import type {
@@ -46,10 +46,15 @@ export const uploadAndParseDocument = (
 export const createDocumentWithFile = (data: V1DocumentCreate) =>
   request.post<V1DocumentsItem>('/documents/v1', data);
 
+// 轮询错误由页面退避或抽屉内提示，避免每轮堆叠全局消息。
+const pollConfig = (signal: AbortSignal): AxiosRequestConfig & { backgroundPoll: true } => ({
+  signal, backgroundPoll: true, timeout: 15000,
+});
+
 /** Document paginated list, without the full processing configuration */
-export const getDocumentListV1Url = (kbId: string) => `/knowledges/v1/${kbId}/documents`
-export const getDocumentListV1 = (kbId: string, query?: V1DocumentListQuery) =>
-  request.get<V1DocumentListResponse>(getDocumentListV1Url(kbId), query);
+export const getDocumentListV1Url = (kbId: string) => `/knowledges/v1/${kbId}/documents`;
+export const getDocumentListV1 = (kbId: string, query?: V1DocumentListQuery, signal?: AbortSignal) =>
+  request.get<V1DocumentListResponse>(getDocumentListV1Url(kbId), query, signal ? pollConfig(signal) : undefined);
 
 /** Document detail, including the processing configuration */
 export const getDocumentDetailV1 = (id: string) =>
@@ -68,8 +73,12 @@ export const rechunkDocumentV1 = (id: string) =>
   request.post<RechunkData>(`/documents/v1/${id}/rechunk`);
 
 /** Document processing Trace; document_id is the list item id (UUID), not file_id. */
-export const getDocumentTraceV1 = (kbId: string, documentId: string) =>
-  request.get<V1DocumentTrace>(`/knowledges/v1/${kbId}/documents/${documentId}/trace`);
+export const getDocumentTraceV1 = (kbId: string, documentId: string, signal?: AbortSignal) =>
+  request.get<V1DocumentTrace>(
+    `/knowledges/v1/${kbId}/documents/${documentId}/trace`,
+    undefined,
+    signal ? pollConfig(signal) : { backgroundPoll: true, timeout: 15000 } as AxiosRequestConfig,
+  );
 
 /** Batch move documents into a target folder (root uses kb_id as parent_id). */
 export const batchMoveDocumentsV1 = (kbId: string, data: V1DocumentBatchMoveBody) =>

@@ -59,6 +59,8 @@ interface TableComponentProps<T = Record<string, unknown>, Q = Record<string, un
   currentPageKey?: string;
   /** Auto fill parent container height, tbody scrolls when content overflows */
   fillHeight?: boolean;
+  /** 页面可在不重置分页、滚动位置和选择的前提下展示最新行。 */
+  projectRows?: (rows: T[]) => T[];
   onLoad?: (res: any) => void;
   /** Retry the failed page with the same query and page size. */
   onLoadError?: (retry: () => void) => void;
@@ -105,6 +107,7 @@ const RbTable = forwardRef(<T = Record<string, unknown>, Q = Record<string, unkn
   fillHeight = false,
   onLoad,
   onLoadError,
+  projectRows,
   ...props
 }: TableComponentProps<T, Q>, ref: React.Ref<TableRef>) => {
   const { t } = useTranslation();
@@ -299,7 +302,7 @@ const RbTable = forwardRef(<T = Record<string, unknown>, Q = Record<string, unkn
       rowKey={rowKey}
       loading={loading}
       columns={columns}
-      dataSource={data}
+      dataSource={projectRows ? projectRows(data) : data}
       pagination={paginationConfig}
       rowSelection={rowSelection}
       locale={{ emptyText: <Empty size={emptySize} subTitle={emptyText} /> }}

@@ -1,9 +1,11 @@
 import { useCallback, useEffect, useRef } from 'react';
 import type { Dispatch, MutableRefObject, SetStateAction } from 'react';
+import axios from 'axios';
 
 import { getDocumentListV1 } from '@/api/knowledgeBaseDocument';
 import type { TableRef } from '@/components/Table';
 import type { V1DocumentsItem } from '@/views/KnowledgeBase/typesDocumentV1';
+import { isInaccessibleError, isNewerTrace } from '../DocumentTrace/utils';
 import {
   getDocumentProgressSignature,
   isIngestActive,
@@ -75,6 +77,7 @@ const useDocumentListPolling = ({
   const rowsRef = useRef<V1DocumentsItem[]>(rows);
   rowsRef.current = rows;
   const timerRef = useRef<number | null>(null);
+  const abortRef = useRef<AbortController | null>(null);
   /** Incremented on every effect run/cleanup so stale responses and timers from a previous run are ignored. */
   const epochRef = useRef(0);
   const idleRoundsRef = useRef(0);
@@ -88,6 +91,8 @@ const useDocumentListPolling = ({
       window.clearTimeout(timerRef.current);
       timerRef.current = null;
     }
+    abortRef.current?.abort();
+    abortRef.current = null;
   }, []);
 
   const applyItems = useCallback((items: V1DocumentsItem[]) => {
@@ -97,6 +102,11 @@ const useDocumentListPolling = ({
     const next = rowsRef.current.map((row) => {
       const incoming = byId.get(row.id);
       if (!incoming) return row;
+      // Ignore stale polling responses whose run_seq/revision is older than the current row.
+      if (incoming.processing_state && row.processing_state
+        && !isNewerTrace(incoming.processing_state, row.processing_state)) {
+        return row;
+      }
       const merged = { ...row, ...incoming };
       if (isSameRow(row, merged)) return row;
       changed = true;
@@ -111,10 +121,7 @@ const useDocumentListPolling = ({
   const tick = useCallback((epoch: number) => {
     timerRef.current = null;
     if (epoch !== epochRef.current) return;
-    if (window.document.visibilityState === 'hidden') {
-      timerRef.current = window.setTimeout(() => tick(epoch), INGEST_POLL_INTERVAL_MS);
-      return;
-    }
+    if (window.document.visibilityState === 'hidden') return;
     const currentRows = rowsRef.current;
     const ingestIds = currentRows.filter((row) => Boolean(row.id) && isIngestActive(row)).map((row) => row.id);
     const postprocessIds = currentRows
@@ -122,8 +129,11 @@ const useDocumentListPolling = ({
       .map((row) => row.id);
     if (!ingestIds.length && !postprocessIds.length) return;
 
-    const isStale = () => epoch !== epochRef.current;
+    const controller = new AbortController();
+    abortRef.current = controller;
+    const isStale = () => epoch !== epochRef.current || controller.signal.aborted;
     let roundFailed = false;
+    let inaccessible = false;
     const requests: Array<Promise<void>> = [];
     const fetchIds = (ids: string[], trackProgress: boolean) => {
       chunk(ids, MAX_BATCH).forEach((group) => {
@@ -131,7 +141,7 @@ const useDocumentListPolling = ({
           document_ids: group.join(','),
           page: 1,
           pagesize: group.length,
-        }).then((res) => {
+        }, controller.signal).then((res) => {
           if (isStale()) return;
           const items = Array.isArray(res?.items) ? res.items : [];
           applyItems(items);
@@ -145,8 +155,12 @@ const useDocumentListPolling = ({
             }
           });
           idleRoundsRef.current = progressed ? 0 : idleRoundsRef.current + 1;
-        }).catch(() => {
-          if (isStale()) return;
+        }).catch((error) => {
+          if (isStale() || axios.isCancel(error)) return;
+          if (isInaccessibleError(error)) {
+            inaccessible = true;
+            return;
+          }
           roundFailed = true;
         }));
       });
@@ -155,7 +169,7 @@ const useDocumentListPolling = ({
     fetchIds(postprocessIds, false);
 
     Promise.all(requests).finally(() => {
-      if (isStale()) return;
+      if (isStale() || inaccessible) return;
       failureCountRef.current = roundFailed ? failureCountRef.current + 1 : 0;
       if (failureCountRef.current >= MAX_FAILURE_COUNT) return;
       const hasActive = rowsRef.current.some((row) => Boolean(row.id) && (isIngestActive(row) || isPostprocessActive(row)));
@@ -179,13 +193,24 @@ const useDocumentListPolling = ({
     failureCountRef.current = 0;
     signatureRef.current = {};
     if (!enabled || !kbId) return undefined;
-    const hasActive = rowsRef.current.some((row) => Boolean(row.id) && (isIngestActive(row) || isPostprocessActive(row)));
-    if (hasActive) {
-      timerRef.current = window.setTimeout(() => tick(epoch), INGEST_POLL_INTERVAL_MS);
-    }
+    const scheduleIfActive = (immediate = false) => {
+      const hasActive = rowsRef.current.some((row) => Boolean(row.id) && (isIngestActive(row) || isPostprocessActive(row)));
+      if (hasActive) {
+        timerRef.current = window.setTimeout(() => tick(epoch), immediate ? 0 : INGEST_POLL_INTERVAL_MS);
+      }
+    };
+    const handleVisibility = () => {
+      clearTimer();
+      if (window.document.visibilityState === 'visible') {
+        scheduleIfActive(true);
+      }
+    };
+    window.document.addEventListener('visibilitychange', handleVisibility);
+    scheduleIfActive(false);
     return () => {
       epochRef.current += 1;
       clearTimer();
+      window.document.removeEventListener('visibilitychange', handleVisibility);
     };
   }, [clearTimer, enabled, kbId, pageVersion, tick]);
 

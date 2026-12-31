@@ -42,6 +42,7 @@ import DocumentTraceDrawer, { type DocumentTraceDrawerRef } from './DocumentTrac
 import CreateFolderModal from '../../CreateFolderModal';
 import UploadFileModalV1, { type UploadFileModalV1Ref } from '../../UploadFileModalV1';
 import type {
+  ProcessingDispatchResult,
   V1DocumentListQuery,
   V1DocumentListResponse,
   V1DocumentsItem,
@@ -80,7 +81,7 @@ interface PrivateFileWorkspaceProps {
   onToggleDirectory: () => void;
   onRefreshKnowledgeBase: (silent?: boolean) => Promise<V1KnowledgeListItem | null>;
   onRefreshDirectory: () => Promise<void>;
-  onOpenWikiPage: (pageId: string) => void;
+  onOpenWikiPage: (pageId: string) => Promise<boolean> | void;
 }
 
 const PrivateFileWorkspace = forwardRef<PrivateFileWorkspaceRef, PrivateFileWorkspaceProps>(({
@@ -333,7 +334,7 @@ const PrivateFileWorkspace = forwardRef<PrivateFileWorkspaceRef, PrivateFileWork
     clearBatchSelection();
   }, [clearBatchSelection]);
 
-  useDocumentListPolling({
+  const { resetPolling } = useDocumentListPolling({
     kbId: knowledgeBaseId,
     enabled: Boolean(knowledgeBaseId) && !traceDrawerOpen,
     tableRef,
@@ -341,6 +342,22 @@ const PrivateFileWorkspace = forwardRef<PrivateFileWorkspaceRef, PrivateFileWork
     pageVersion,
     setRows,
   });
+
+  const liveRows = useMemo(() => new Map(rows.map((item) => [item.id, item])), [rows]);
+
+  const handleModalRechunk = useCallback((_id: string, processing: ProcessingDispatchResult) => {
+    if (processing.status === 'dispatch_unknown') {
+      messageApi.warning(t('knowledgeBase.documentTrace.retryDispatchUnknown'));
+    } else if (processing.status === 'dispatch_failed') {
+      messageApi.error(t('knowledgeBase.documentTrace.retryFailed'));
+    } else if (processing.status === 'already_processing') {
+      messageApi.info(t('knowledgeBase.documentTrace.retryAlreadyProcessing'));
+    } else {
+      messageApi.success(t('knowledgeBase.documentTrace.retrySuccess'));
+    }
+    resetPolling();
+    refreshAfterFileChange();
+  }, [messageApi, refreshAfterFileChange, resetPolling, t]);
 
   const rowSelection: TableProps<V1DocumentsItem>['rowSelection'] = useMemo(() => ({
     selectedRowKeys: batchSelectedKeys,
@@ -519,6 +536,7 @@ const PrivateFileWorkspace = forwardRef<PrivateFileWorkspaceRef, PrivateFileWork
       <DocumentDetailDrawer
         ref={documentDetailDrawerRef}
         knowledgeBaseId={knowledgeBaseId}
+        liveRows={liveRows}
         onStatusChange={refreshTable}
       />
       <DocumentTraceDrawer
@@ -541,6 +559,7 @@ const PrivateFileWorkspace = forwardRef<PrivateFileWorkspaceRef, PrivateFileWork
       <UploadFileModalV1
         ref={uploadFileModalRef}
         refresh={refreshAfterFileChange}
+        onRechunk={handleModalRechunk}
         onRequestFiles={() => openFilePicker('append')}
       />
       <CreateFolderModal ref={createFolderModalRef} refreshTable={onRefreshDirectory} />

@@ -48,13 +48,17 @@ export interface TraceOutputItem {
   status: TraceRowStatus;
   /** Absolute start timestamp (epoch ms) from the API; bars are positioned by timestamps. */
   startAtMs?: number;
-  /** Absolute end timestamp (epoch ms); derived from ended_at or start + duration. */
+  /** Absolute end timestamp (epoch ms); derived from ended_at, start + duration, or current time when running. */
   endAtMs?: number;
   durationMs?: number;
   /** FAQ batch questions (only succeeded batches return them). */
   questions: string[];
   /** Whether this row is an FAQ batch that shares one duration for all questions. */
   isBatch?: boolean;
+  /** Whether this row represents the Wiki extraction & planning (wiki_map) step. */
+  isWikiMap?: boolean;
+  /** Optional i18n key under knowledgeBase.documentTrace.* appended to tooltip. */
+  tooltipHintKey?: string;
 }
 
 export interface TraceOutputGroup {
@@ -80,6 +84,7 @@ export interface TraceStage {
   durationMs?: number;
   startAtMs?: number;
   endAtMs?: number;
+  attemptCount?: number;
   /** i18n key under knowledgeBase.documentTrace.* */
   detailKey?: string;
   disabled?: boolean;
