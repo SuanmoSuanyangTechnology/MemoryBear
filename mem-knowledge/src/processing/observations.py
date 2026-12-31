@@ -12,7 +12,7 @@ import httpx
 from ..api.schemas.processing import DocumentTrace, ProcessingObservation
 from ..application.config import KnowledgeSettings
 from .query import elapsed
-from .summary import MODEL_PATTERN
+from .summary import MODEL_PATTERN, span_id
 from .telemetry import OBSERVATION_LABELS, STAGE_LABELS, DocumentTelemetry, _failure
 
 
@@ -91,6 +91,37 @@ async def _fetch(settings: KnowledgeSettings, trace_id: str) -> dict:
     return json.loads(data)
 
 
+def has_index_failure(settings: KnowledgeSettings, trace_id: str, run_id) -> bool:
+    """旧轮次首次补报前查已有失败结论。只在上报线程用只读密钥查询，不取输入输出。"""
+    public, secret = settings.langfuse_read_public_key, settings.langfuse_read_secret_key
+    if not public or not secret:
+        return False
+    ref = sha256(str(run_id).encode()).hexdigest()[:20]
+    response = httpx.get(
+        settings.langfuse_host.rstrip("/") + "/api/public/v2/observations",
+        params={
+            "traceId": trace_id,
+            "name": "本轮结果 · 入库失败",
+            "fields": "core,basic,metadata",
+            "limit": 10,
+        },
+        auth=(public.get_secret_value(), secret.get_secret_value()),
+        timeout=1,
+        trust_env=False,
+    )
+    response.raise_for_status()
+    for row in response.json()["data"]:
+        meta = row.get("metadata") or {}
+        if (
+            row.get("traceId") == trace_id
+            and meta.get("node") == "document.outcome"
+            and meta.get("run_ref") == ref
+            and meta.get("error_code") == "KB_INDEX_WRITE_FAILED"
+        ):
+            return True
+    return False
+
+
 def _covered(result: DocumentTrace) -> bool:
     """只要求业务事实能证明执行过的环节，绝不以拿到任意一条调用推断完成。"""
     nodes = result.observations
@@ -157,6 +188,8 @@ def _read_rows(data: dict, trace_id: str, result: DocumentTrace) -> str:
         raise ValueError("明细格式错误")
     partial = bool((data.get("meta") or {}).get("cursor")) or len(rows) > _MAX_ROWS
     run_ref = sha256(str(result.run_id).encode()).hexdigest()[:20]
+    root = span_id(trace_id, "run")
+    index = span_id(trace_id, "index")
     parents, expected = {}, {}
     missing = False
     for row in rows[:_MAX_ROWS]:
@@ -168,12 +201,17 @@ def _read_rows(data: dict, trace_id: str, result: DocumentTrace) -> str:
             if metadata.get("run_ref") not in (None, run_ref):
                 partial = True
                 continue
-            # 结论是给 Langfuse 的业务摘要，抽屉直接读业务状态，不能算成一次实际调用。
-            if metadata.get("node") == "document.outcome":
-                continue
-            node = _observation(row)
             uid = row.get("id")
             parent = row.get("parentObservationId")
+            code = metadata.get("node")
+            # 汇总节点只参与父子关系校验，不对管理端新增调用类型或重复计算用量。
+            if code == "document.outcome" and uid != root:
+                continue  # 历史结论或本轮后续状态变更
+            if code == "document.index.group" and (uid != index or parent != root):
+                partial = True
+                continue
+            internal = code in {"document.outcome", "document.index.group", "index.write"}
+            node = None if internal else _observation(row)
             if (uid is not None and not isinstance(uid, str)) or (
                 parent is not None and not isinstance(parent, str)
             ):
@@ -185,11 +223,19 @@ def _read_rows(data: dict, trace_id: str, result: DocumentTrace) -> str:
             if not uid or not row.get("endTime"):
                 missing = True
             if uid:
-                if (node.name == "document.register") != (not parent):
+                is_register = node and node.name == "document.register"
+                if code == "document.outcome":
+                    if parent:
+                        missing = True
+                elif is_register:
+                    if parent and parent != root:
+                        missing = True
+                elif not parent:
                     missing = True
                 parents[uid] = parent
                 expected[uid] = _integer(metadata.get("child_count")) or 0
-            result.observations.append(node)
+            if node:
+                result.observations.append(node)
         except (KeyError, TypeError, ValueError, AttributeError, OverflowError):
             partial = True
     if partial:

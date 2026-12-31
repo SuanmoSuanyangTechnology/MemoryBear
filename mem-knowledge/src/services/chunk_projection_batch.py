@@ -20,7 +20,7 @@ from ..integrations.model.errors import ModelInvokeFailedError
 from ..models.owned import Chunk, Document
 from ..processing.links import record_index_receipts
 from ..processing.state import index_receipts
-from ..processing.telemetry import note
+from ..processing.telemetry import index_write, note
 from ..rag.vdb.snapshot import iter_snapshot, require_complete
 from ..repositories.chunks import (
     Claim,
@@ -101,19 +101,25 @@ def write_operations(runtime, profile, operations, sample, valid_keys):
             payload.extend(ops)
     if not payload:
         return {}
-    items = client.bulk(operations=payload, refresh="wait_for")["items"]
-    if len(items) != len(owners):
-        raise ProjectionError("ES Bulk 回执条数不一致")
-    errors = {}
-    for key, item in zip(owners, items, strict=True):
-        result = item["index"]
-        try:
-            require_complete(result, "chunk_bulk")
-        except RuntimeError:
-            errors[key] = "incomplete_shards"
-        if not 200 <= result["status"] < 300 or result.get("error"):
-            reason = (result.get("error") or {}).get("type", "unknown")
-            errors[key] = f"bulk {result['status']} {reason}"[:256]
+    with index_write(len(owners)) as write:
+        items = client.bulk(operations=payload, refresh="wait_for")["items"]
+        if len(items) != len(owners):
+            raise ProjectionError("ES Bulk 回执条数不一致")
+        errors = {}
+        for key, item in zip(owners, items, strict=True):
+            result = item["index"]
+            try:
+                require_complete(result, "chunk_bulk")
+            except RuntimeError:
+                errors[key] = "incomplete_shards"
+            if not 200 <= result["status"] < 300 or result.get("error"):
+                reason = (result.get("error") or {}).get("type", "unknown")
+                errors[key] = f"bulk {result['status']} {reason}"[:256]
+        if write and errors:
+            write.record(
+                result="partial_failure" if len(errors) < len(valid) else "failure",
+                code="KB_INDEX_WRITE_FAILED", outputs={"失败数": len(errors)},
+            )
     return errors
 
 

@@ -103,6 +103,12 @@ def identifier(value: Any) -> str | None:
     return value if isinstance(value, str) and _ID.fullmatch(value) else None
 
 
+def span_id(trace_id: str, kind: str) -> str:
+    """由本轮随机 Trace ID 确定汇总节点，历史登记节点仍沿用原 ID。"""
+    digest = sha256(f"knowledge:{kind}:{trace_id}".encode()).hexdigest()
+    return digest[:16] if int(digest[:16], 16) else "0000000000000001"
+
+
 def file_type(name: str) -> str:
     suffix = name.rpartition(".")[-1].lower() if isinstance(name, str) else ""
     return suffix.upper() if suffix in _FORMATS else "其他"

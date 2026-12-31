@@ -4,8 +4,9 @@ from __future__ import annotations
 
 from collections import OrderedDict, defaultdict
 from collections.abc import Mapping
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import Future, ThreadPoolExecutor
 from dataclasses import dataclass, field
+from datetime import datetime
 from threading import BoundedSemaphore
 from uuid import UUID
 
@@ -18,9 +19,21 @@ from ..models.owned import DocumentProcessingStage as Stage
 from ..models.owned import WikiDocumentState as Wiki
 from ..models.owned import WikiFAQGenerationJob as Job
 from ..models.owned import WikiPageVersion as Version
-from .query import postprocess_stage, read_postprocess, sealed_index_failure
+from .langfuse_metrics import TraceMetrics
+from .observations import has_index_failure
+from .query import elapsed, postprocess_stage, read_postprocess, sealed_index_failure
 from .state import OPEN_STAGES
-from .telemetry import STAGE_LABELS, VERDICTS, DocumentTelemetry, Link, Parent, _failure, finish
+from .summary import file_type, span_id
+from .telemetry import (
+    STAGE_LABELS,
+    VERDICTS,
+    DocumentTelemetry,
+    Interval,
+    Link,
+    Parent,
+    _failure,
+    finish,
+)
 
 _LABELS = {
     "succeeded": "成功",
@@ -32,6 +45,30 @@ _LABELS = {
     "cancelled": "已取消",
 }
 _CHILDREN = {"wiki": "Wiki", "faq": "FAQ", "graph": "知识图谱"}
+
+
+@dataclass(frozen=True)
+class _Timing:
+    start: datetime | None
+    end: datetime | None
+    index_start: datetime | None = None
+    index_end: datetime | None = None
+    index_status: str | None = None
+
+
+def _usage(stats: dict, prefix: str = "") -> dict:
+    """只输出实测用量，汇总节点不写原生 usage_details，避免二次计费。"""
+    result = {}
+    for key, label in (("input", "输入Token"), ("output", "输出Token")):
+        if prefix + key in stats:
+            result[label] = stats[prefix + key]
+    if result:
+        result["总Token"] = sum(result.values())
+    if prefix + "calls" in stats:
+        result["模型调用次数"] = stats[prefix + "calls"]
+    if prefix + "unmetered" in stats:
+        result["未返回用量的调用数"] = stats[prefix + "unmetered"]
+    return result
 
 
 @dataclass
@@ -149,7 +186,15 @@ def _index_receipts(db: Session, revisions: Mapping[UUID, int]):
             fields["模型不存在的分块数"] = not_found
         if not_found == count:
             fields["错误分类"] = "模型不存在"
-        yield run, ("failure", "indexing", attempts, "KB_INDEX_WRITE_FAILED", fields)
+        yield (
+            run,
+            ("failure", "indexing", attempts, "KB_INDEX_WRITE_FAILED", fields),
+            _Timing(
+                run.started_at,
+                run.ingest_finished_at,
+                index_status="failed",
+            ),
+        )
 
 
 def _targets(db: Session, changes: _Changes):
@@ -218,7 +263,7 @@ def _targets(db: Session, changes: _Changes):
             yield run, stages[run.run_id], source, diagnostics[run.document_id]
 
 
-def _verdict(run, stages, source, diagnostics):
+def _verdict(run, stages, source, diagnostics, post):
     if run.document_status != "completed":
         stage = stages.get(run.current_stage)
         return (
@@ -231,12 +276,6 @@ def _verdict(run, stages, source, diagnostics):
                 "后处理": "未执行",
             },
         )
-    post = postprocess_stage(
-        stages["postprocess"],
-        source,
-        stages.get("graph"),
-        wiki_enabled=run.wiki_version is not None,
-    )
     if post.status not in _LABELS:
         return None
     fields = {"入库": "成功", "后处理": _LABELS[post.status]}
@@ -273,8 +312,37 @@ class OutcomeReporter:
         telemetry.on_missing_post_result = self._missing_post
         self.pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="kb-trace")
         self.capacity = BoundedSemaphore(256)
+        # 高频用量事件不能占用终态结算的全部名额。
+        self.measure_capacity = BoundedSemaphore(128)
+        self.metrics = None
+        try:
+            self.metrics = TraceMetrics(telemetry.settings)
+            telemetry.on_measure = self._measure
+        except Exception as exc:
+            _failure("初始化跨进程统计", exc)
         # 多页在同一进程接连完成时，多个提交回调可能读到同一份结论。
         self._recent = OrderedDict()
+
+    def _measure(self, trace_id: str, kind: str, values: dict) -> Future | None:
+        # 与结果共用单线程 FIFO。用量在提交业务回执之前入队，不在业务线程中等待网络。
+        if not self.measure_capacity.acquire(blocking=False):
+            _failure("统计队列已满", BufferError())
+            return None
+
+        def record():
+            try:
+                return self.metrics.record(trace_id, kind, values)
+            except Exception as exc:
+                _failure("保存轮次统计", exc)
+                return None
+            finally:
+                self.measure_capacity.release()
+
+        try:
+            return self.pool.submit(record)
+        except Exception:
+            self.measure_capacity.release()
+            raise
 
     def watch(self, db: Session):
         try:
@@ -330,20 +398,158 @@ class OutcomeReporter:
             if pending:
                 yield from _index_receipts(db, pending)
         for run, stages, source, diagnostics in _targets(db, changes):
-            verdict = _verdict(run, stages, source, diagnostics)
+            post = None
+            if run.document_status == "completed":
+                post = postprocess_stage(
+                    stages["postprocess"],
+                    source,
+                    stages.get("graph"),
+                    wiki_enabled=run.wiki_version is not None,
+                )
+            verdict = _verdict(run, stages, source, diagnostics, post)
             if changes.missing_post:
                 if changes.missing_post != (run.run_id, run.revision, run.trace_id):
                     continue
                 if not verdict or verdict[0] not in {"post_failure", "partial_failure"}:
                     continue
                 verdict[-1]["依据"] = "本轮后处理回执"
-            yield run, verdict
+            end = run.ingest_finished_at
+            if post and post.ended_at:
+                end = datetime.fromisoformat(post.ended_at).replace(tzinfo=None)
+            index = stages.get("indexing")
+            yield (
+                run,
+                verdict,
+                _Timing(
+                    run.started_at,
+                    end,
+                    index.started_at if index else None,
+                    index.ended_at if index else None,
+                    index.status if index else None,
+                ),
+            )
+
+    def _index_summary(self, link: Link, timing: _Timing, stats: dict) -> None:
+        if not timing.index_start and not stats.get("batches"):
+            return
+        trace_id = link.parent.trace_id
+        group = self.telemetry.begin(
+            "document.index.group",
+            parent=link.parent,
+            link=link,
+            stage="indexing",
+            interval=Interval(
+                "向量化与索引", span_id(trace_id, "index"), timing.index_start, timing.index_end
+            ),
+        )
+        if group:
+            if group.summary.mode != "off":
+                group.summary.outputs.update(_usage(stats, "index_"))
+                if stats.get("batches"):
+                    group.summary.outputs["执行批次"] = stats["batches"]
+                    group.summary.outputs["累计处理条数"] = stats["items"]
+            result = {"failed": "failure", "cancelled": "aborted"}.get(timing.index_status)
+            finish(group, result=result)
+
+    def _publish(self, link: Link, seq: int, revision: int, verdict, timing: _Timing):
+        kind, stage, attempts, code, fields = verdict
+        # 失败分块数可能随回执陆续到齐而改变，不把同一失败再次计为一次结论。
+        signature = f"{kind}:{stage}:{code}"
+        recent = self._recent.get(link.run_id)
+        if recent and recent[1] == signature:
+            self._recent[link.run_id] = (revision, signature)
+            return
+        trace_id = link.parent.trace_id
+        modern = link.parent.span_id == span_id(trace_id, "run")
+        claim = None
+        stats = {}
+        if self.metrics:
+            try:
+                claim = self.metrics.claim(link.run_id, signature)
+            except Exception as exc:
+                _failure("跨进程结算去重", exc)
+        if claim == 0:
+            self._remember(link.run_id, revision, signature)
+            return
+        if not modern and fields.get("依据") == "同批分块失败回执":
+            try:
+                if has_index_failure(self.telemetry.settings, trace_id, link.run_id):
+                    self._remember(link.run_id, revision, signature)
+                    return
+            except Exception as exc:
+                _failure("核对既有索引结论", exc)
+        first = claim == 2 if claim is not None else recent is None
+        interval = None
+        if first and modern:
+            if self.metrics:
+                try:
+                    stats = self.metrics.read(trace_id)
+                except Exception as exc:
+                    _failure("读取轮次统计", exc)
+            operation = {
+                "上传": "文档上传",
+                "重新解析": "文档重新解析",
+                "切换向量模型": "切换向量模型",
+            }.get(stats.get("operation"), "文档处理")
+            interval = Interval(
+                f"{operation} · {VERDICTS[kind]}",
+                link.parent.span_id,
+                timing.start,
+                timing.end,
+                root=True,
+            )
+        span = self.telemetry.begin(
+            "document.outcome",
+            parent=link.parent,
+            link=link,
+            verdict=kind,
+            inputs={"轮次": seq},
+            stage=stage,
+            attempt=attempts,
+            interval=interval,
+        )
+        if not span:
+            if claim:
+                self.metrics.release(link.run_id, signature, first)
+            return
+        if span.summary.mode != "off":
+            span.summary.outputs.update(fields)
+            span.summary.outputs["本轮结果"] = VERDICTS[kind]
+            label = STAGE_LABELS.get(stage) or _CHILDREN.get(stage)
+            if label and kind != "cancelled":
+                span.summary.outputs["失败环节"] = label
+                span.metadata["stage"] = label
+            if interval:
+                if stats.get("operation") in ("上传", "重新解析", "切换向量模型"):
+                    span.summary.inputs["操作"] = stats["operation"]
+                if stats.get("file_type"):
+                    span.summary.inputs["文件类型"] = file_type("." + stats["file_type"])
+                span.summary.outputs.update(_usage(stats))
+                duration = elapsed(timing.start, timing.end, on_timeline=True)
+                if duration is not None:
+                    span.summary.outputs["总耗时毫秒"] = duration
+                    span.metadata["total_duration_ms"] = duration
+                if stats.get("batches"):
+                    span.summary.outputs["索引批次数"] = stats["batches"]
+        result = {"post_failure": "failure", "cancelled": "aborted"}.get(kind, kind)
+        if not finish(span, result=result, code=code):
+            if claim:
+                self.metrics.release(link.run_id, signature, first)
+            return
+        self._remember(link.run_id, revision, signature)
+        if interval:
+            self._index_summary(link, timing, stats)
+
+    def _remember(self, run_id, revision, signature):
+        self._recent[run_id] = (revision, signature)
+        if len(self._recent) > 1024:
+            self._recent.popitem(last=False)
 
     def _report(self, changes: _Changes):
         try:
             results = []
             with self.database.sync_session() as db:
-                for run, verdict in self._results(db, changes):
+                for run, verdict, timing in self._results(db, changes):
                     if verdict:
                         link = Link(
                             self.telemetry,
@@ -351,39 +557,23 @@ class OutcomeReporter:
                             run_id=run.run_id,
                             task_id=run.source_batch_id.partition(":")[2],
                         )
-                        results.append((link, run.run_seq, run.revision, verdict))
-            for link, seq, revision, verdict in results:
-                if self._recent.get(link.run_id) == (revision, verdict):
-                    continue
-                kind, stage, attempts, code, fields = verdict
-                span = self.telemetry.begin(
-                    "document.outcome",
-                    parent=link.parent,
-                    link=link,
-                    verdict=kind,
-                    inputs={"轮次": seq},
-                    stage=stage,
-                    attempt=attempts,
-                )
-                if not span:
-                    continue
-                if span.summary.mode != "off":
-                    span.summary.outputs.update(fields)
-                    span.summary.outputs["本轮结果"] = VERDICTS[kind]
-                    label = STAGE_LABELS.get(stage) or _CHILDREN.get(stage)
-                    if label and kind != "cancelled":
-                        span.summary.outputs["失败环节"] = label
-                        span.metadata["stage"] = label
-                result = {"post_failure": "failure", "cancelled": "aborted"}.get(kind, kind)
-                finish(span, result=result, code=code)
-                self._recent[link.run_id] = (revision, verdict)
-                if len(self._recent) > 1024:
-                    self._recent.popitem(last=False)
+                        results.append((link, run.run_seq, run.revision, verdict, timing))
+            for args in results:
+                try:
+                    self._publish(*args)
+                except Exception as exc:
+                    _failure("上报处理结果", exc)
         except Exception as exc:
-            _failure("上报处理结果", exc)
+            _failure("读取处理结果", exc)
         finally:
             self.capacity.release()
 
     def close(self):
         self.telemetry.on_missing_post_result = None
+        self.telemetry.on_measure = None
         self.pool.shutdown(wait=True)
+        if self.metrics:
+            try:
+                self.metrics.close()
+            except Exception as exc:
+                _failure("关闭轮次统计", exc)

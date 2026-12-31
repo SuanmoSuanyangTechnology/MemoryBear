@@ -3,18 +3,21 @@
 from __future__ import annotations
 
 import logging
+import time
 import uuid
 from collections.abc import Callable
+from concurrent.futures import Future
 from contextlib import contextmanager
 from contextvars import Context, ContextVar
 from dataclasses import dataclass, field, replace
+from datetime import datetime
 from hashlib import sha256
 from threading import Lock
 from typing import TYPE_CHECKING, Any
 from urllib.parse import urlsplit
 
 from ..application.config import KnowledgeSettings
-from .summary import MODEL_PATTERN, Summary, identifier, mode_for, process_identity
+from .summary import MODEL_PATTERN, Summary, identifier, mode_for, process_identity, span_id
 
 if TYPE_CHECKING:
     from redbear_model.runtime.remote import InvokeUsageFrame
@@ -80,6 +83,17 @@ class Parent:
 
 
 @dataclass(frozen=True)
+class Interval:
+    """从业务回执取时间，不用异步上报线程的执行耗时。"""
+
+    label: str
+    span_id: str
+    start: datetime | None
+    end: datetime | None
+    root: bool = False
+
+
+@dataclass(frozen=True)
 class Link:
     service: DocumentTelemetry
     parent: Parent
@@ -100,6 +114,8 @@ class Observation:
     metadata: dict
     _guard: Lock = field(default_factory=Lock)
     models: dict[str, str] = field(default_factory=dict)
+    batch_number: Future | None = None
+    end_time: int | None = None
 
     def expect_child(self):
         # 部分多模态调用由复制了上下文的并行任务发出。
@@ -126,6 +142,16 @@ class Observation:
         if identifier(task_id):
             self.metadata["task_id"] = task_id
 
+    def add_tokens(self, usage: dict) -> None:
+        if self.summary.mode == "off":
+            return
+        with self._guard:
+            for key, label in (("input", "输入Token"), ("output", "输出Token")):
+                n = usage.get(key)
+                if type(n) is int and 0 <= n < 2**53:
+                    self.summary.outputs[label] = self.summary.outputs.get(label, 0) + n
+                    self.summary.outputs["总Token"] = self.summary.outputs.get("总Token", 0) + n
+
 
 _current: ContextVar[Link | None] = ContextVar("document_trace", default=None)
 
@@ -144,6 +170,7 @@ class DocumentTelemetry:
         self._initialized = False
         self._client = None
         self._provider = None
+        self.on_measure: Callable[..., Future | None] | None = None
         self.on_missing_post_result: Callable[[uuid.UUID, int, str], None] | None = None
 
     @property
@@ -176,11 +203,14 @@ class DocumentTelemetry:
                     from opentelemetry.sdk.resources import Resource
                     from opentelemetry.sdk.trace import TracerProvider
 
+                    from .langfuse_spans import DocumentIds, DocumentSpans
+
                     cfg = self.settings
                     self._provider = TracerProvider(
-                        resource=Resource({"service.name": "mem-knowledge"})
+                        resource=Resource({"service.name": "mem-knowledge"}),
+                        id_generator=DocumentIds(),
                     )
-                    self._client = Langfuse(
+                    client = Langfuse(
                         public_key=cfg.langfuse_public_key.get_secret_value(),
                         secret_key=cfg.langfuse_secret_key.get_secret_value(),
                         base_url=cfg.langfuse_host.rstrip("/"),
@@ -189,6 +219,9 @@ class DocumentTelemetry:
                         timeout=3,
                         flush_at=32,
                         flush_interval=2,
+                    )
+                    self._client = DocumentSpans(
+                        self._provider, client, cfg.langfuse_public_key.get_secret_value()
                     )
                 except Exception as exc:
                     _failure("初始化", exc)
@@ -200,6 +233,14 @@ class DocumentTelemetry:
                 self._provider.force_flush(timeout_millis=1500)
             except Exception as exc:
                 _failure("刷新", exc)
+
+    def measure(self, trace_id: str, kind: str, **values) -> Future | None:
+        if self.on_measure:
+            try:
+                return self.on_measure(trace_id, kind, values)
+            except Exception as exc:
+                _failure("记录轮次用量", exc)
+        return None
 
     def begin(
         self,
@@ -213,10 +254,16 @@ class DocumentTelemetry:
         link: Link | None = None,
         inputs: dict | None = None,
         verdict: str | None = None,
+        interval: Interval | None = None,
     ) -> Observation | None:
         label = OBSERVATION_LABELS.get(name)
+        if name == "index.write":
+            # 只在 Langfuse 展开，管理端沿用原调用白名单。
+            label = "写入检索索引"
         if name == "document.outcome" and verdict in VERDICTS:
             label = "本轮结果 · " + VERDICTS[verdict]
+        if interval:
+            label = interval.label
         if label is None:
             return None
         client = self._get_client()
@@ -250,21 +297,58 @@ class DocumentTelemetry:
             context = (
                 {"trace_id": parent.trace_id, "parent_span_id": parent.span_id} if parent else None
             )
-            span = Context().run(
-                client.start_observation,
-                name=label,
-                trace_context=context,
-                as_type="generation" if model else "span",
-                input=detail.inputs.copy() if detail.mode != "off" else None,
-                metadata=metadata,
-                model=model,
-            )
+            values = detail.inputs.copy() if detail.mode != "off" else None
+            end_time = None
+            if interval and parent:
+                from .langfuse_spans import nanoseconds
+
+                if interval.start and interval.end and interval.end >= interval.start:
+                    start_time = nanoseconds(interval.start)
+                    end_time = nanoseconds(interval.end)
+                else:
+                    # 缺少可信边界时仅记结论时间点，不能推算业务耗时。
+                    start_time = end_time = time.time_ns()
+                    metadata["timing_unavailable"] = True
+                span = Context().run(
+                    client.start,
+                    label,
+                    parent.trace_id,
+                    parent=None if interval.root else parent.span_id,
+                    fixed_id=interval.span_id,
+                    start=start_time,
+                    input=values,
+                    metadata=metadata,
+                )
+            else:
+                span = Context().run(
+                    client.start_observation,
+                    name=label,
+                    trace_context=context,
+                    as_type="generation" if model else "span",
+                    input=values,
+                    metadata=metadata,
+                    model=model,
+                )
             if not int(span.trace_id, 16) or not int(span.id, 16):
                 span.end()
                 return None
-            node = Observation(span, detail, metadata)
+            node = Observation(span, detail, metadata, end_time=end_time)
             if link:
                 node.correlate(link.run_id, link.task_id)
+            if name == "document.register" and detail.mode != "off":
+                self.measure(
+                    span.trace_id,
+                    "register",
+                    operation=detail.inputs.get("操作"),
+                    file_type=detail.inputs.get("文件类型"),
+                )
+            elif (
+                name == "document.index"
+                and count is not None
+                and parent
+                and parent.span_id == span_id(parent.trace_id, "index")
+            ):
+                node.batch_number = self.measure(span.trace_id, "batch", count=count)
             return node
         except Exception as exc:
             _failure("开始", exc)
@@ -279,9 +363,9 @@ def finish(
     result: str | None = None,
     code: str | None = None,
     exc: BaseException | None = None,
-) -> None:
+) -> bool:
     if span is None:
-        return
+        return False
     try:
         span.record(result="failure" if failed else result, code=code, exc=exc)
         span.metadata["outcome"] = span.summary.result
@@ -292,14 +376,42 @@ def finish(
                     span.summary.outputs.setdefault(label, value)
         if span.summary.code:
             span.metadata["error_code"] = span.summary.code
-        span.span.update(metadata=span.metadata, **span.summary.fields(), **(usage or {}))
+        if span.batch_number is not None and not span.batch_number.done():
+            # 批号在上报线程分配。保留业务的实际结束时刻，不等待 Redis。
+            span.end_time = time.time_ns()
+            span.batch_number.add_done_callback(lambda _: _end_batch(span))
+        else:
+            _send(span, usage)
+        return True
     except Exception as error:
         _failure("更新", error)
+        return False
+
+
+def _end_batch(span: Observation) -> None:
+    try:
+        _send(span, None)
+    except Exception as exc:
+        _failure("结束索引批次", exc)
+
+
+def _send(span: Observation, usage: dict | None) -> None:
+    try:
+        fields = {}
+        if span.batch_number is not None:
+            number = span.batch_number.result()
+            if number is not None:
+                label = f"第 {number} 批 · {span.metadata['count']} 条"
+                fields["name"] = label
+                span.metadata["batch_number"] = number
+                if span.summary.mode != "off":
+                    span.summary.inputs["批次序号"] = number
+        span.span.update(metadata=span.metadata, **span.summary.fields(), **fields, **(usage or {}))
     finally:
-        try:
+        if span.end_time is None:
             span.span.end()
-        except Exception as error:
-            _failure("结束", error)
+        else:
+            span.span.end(end_time=span.end_time)
 
 
 def note(*, inputs=None, outputs=None, result=None, code=None, exc=None) -> None:
@@ -400,6 +512,14 @@ def observe(
     finally:
         _current.reset(token)
         finish(span)
+
+
+def index_write(count: int):
+    """仅在已关联的索引批次内记录真实写入，不采集正文、向量或 ES 请求。"""
+    link = _current.get()
+    if not count or not link or not link.node or link.node.metadata.get("node") != "document.index":
+        link = None
+    return observe(link, "index.write", count=count)
 
 
 def task_stage(name: str):
@@ -618,3 +738,18 @@ class Generation:
             else:
                 result, code = "failure", "KB_MODEL_INVOKE_FAILED"
         finish(self.span, result=result, usage=self.usage, code=code, exc=exc if code else None)
+        if self.span:
+            try:
+                details = self.usage.get("usage_details", {})
+                if link := _current.get():
+                    if link.node and link.node.metadata.get("node") == "document.index":
+                        link.node.add_tokens(details)
+                    link.service.measure(
+                        self.span.trace_id,
+                        "usage",
+                        event=self.span.metadata.get("usage_event_id") or self.span.id,
+                        usage=details,
+                        indexing=link.stage == "indexing",
+                    )
+            except Exception as error:
+                _failure("汇总模型用量", error)

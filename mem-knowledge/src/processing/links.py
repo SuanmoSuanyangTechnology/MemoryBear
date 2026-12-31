@@ -13,6 +13,7 @@ from ..models.owned import DocumentProcessingRun as Run
 from ..models.owned import WikiDocumentState as Wiki
 from ..models.owned import WikiFAQGenerationJob, WikiPageVersion
 from ..models.owned.wiki import WikiReduceDelivery
+from .summary import span_id
 from .telemetry import Link, Parent, _failure, embedding_callback, observe
 
 if TYPE_CHECKING:
@@ -144,6 +145,9 @@ def index_observation(links, claims):
     source = links.get(next(iter(keys))) if len(keys) == 1 else None
     link = source.parent if source else None
     if link:
+        trace_id = link.parent.trace_id
+        if link.parent.span_id == span_id(trace_id, "run"):
+            link = replace(link, parent=Parent(trace_id, span_id(trace_id, "index")))
         link = replace(link, attempt=max(c.attempts for c in claims))
     with (
         embedding_callback(source.embedding if source else None),

@@ -28,7 +28,7 @@ from ..models.owned import Chunk, Document, Knowledge
 from ..models.references import Workspace
 from ..processing.links import record_index_receipts
 from ..processing.state import index_receipts
-from ..processing.telemetry import note
+from ..processing.telemetry import index_write, note
 from ..rag.models.chunk import DocumentChunk
 from ..rag.models.retrieval_unit import build_retrieval_units
 from ..rag.models.task_runtime import TaskModelFactory
@@ -184,23 +184,24 @@ def _scope(claim: Claim, keys: list[str] | None = None) -> dict:
 def _checked_bulk(client: Any, operations: list[dict], *, deleting: bool = False) -> None:
     if not operations:
         return
-    response = client.bulk(operations=operations, refresh="wait_for")
-    expected = len(operations) if deleting else len(operations) // 2
-    items = response["items"]
-    if len(items) != expected:
-        raise ProjectionError("ES Bulk 回执条数不一致")
-    for item in items:
-        result = item["delete" if deleting else "index"]
-        status = result["status"]
-        if deleting and status == 404 and "error" not in result:
-            continue
-        require_complete(result, "chunk_bulk")
-        if not 200 <= status < 300 or result.get("error"):
-            error = result.get("error") or {}
-            raise ProjectionError(
-                f"ES Bulk 单元写入失败 status={status} type={error.get('type')} "
-                f"es_id={result.get('_id')}"
-            )
+    with index_write(0 if deleting else len(operations) // 2):
+        response = client.bulk(operations=operations, refresh="wait_for")
+        expected = len(operations) if deleting else len(operations) // 2
+        items = response["items"]
+        if len(items) != expected:
+            raise ProjectionError("ES Bulk 回执条数不一致")
+        for item in items:
+            result = item["delete" if deleting else "index"]
+            status = result["status"]
+            if deleting and status == 404 and "error" not in result:
+                continue
+            require_complete(result, "chunk_bulk")
+            if not 200 <= status < 300 or result.get("error"):
+                error = result.get("error") or {}
+                raise ProjectionError(
+                    f"ES Bulk 单元写入失败 status={status} type={error.get('type')} "
+                    f"es_id={result.get('_id')}"
+                )
 
 
 def _legacy_hits(client: Any, index: str, claim: Claim):
