@@ -69,6 +69,7 @@ VERDICTS = {
     "post_failure": "已入库，后处理失败",
     "partial_failure": "已入库，后处理部分失败",
     "cancelled": "已取消",
+    "superseded": "已被新轮次替换",
 }
 
 

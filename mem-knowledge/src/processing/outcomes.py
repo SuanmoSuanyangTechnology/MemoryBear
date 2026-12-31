@@ -266,13 +266,17 @@ def _targets(db: Session, changes: _Changes):
 def _verdict(run, stages, source, diagnostics, post):
     if run.document_status != "completed":
         stage = stages.get(run.current_stage)
+        cancelled = run.document_status == "cancelled"
+        kind = "cancelled" if cancelled else "failure"
+        if cancelled and run.error_code == "superseded":
+            kind = "superseded"
         return (
-            "cancelled" if run.document_status == "cancelled" else "failure",
+            kind,
             run.current_stage,
             stage.attempt_count if stage else run.attempt,
             run.error_code,
             {
-                "入库": "已取消" if run.document_status == "cancelled" else "失败",
+                "入库": VERDICTS[kind] if cancelled else "失败",
                 "后处理": "未执行",
             },
         )
@@ -479,6 +483,10 @@ class OutcomeReporter:
             except Exception as exc:
                 _failure("核对既有索引结论", exc)
         first = claim == 2 if claim is not None else recent is None
+        # 新轮次接管会关闭旧轮次。旧轮次已有失败回执时，不再追加相互矛盾的取消结论。
+        if kind == "superseded" and not first:
+            self._remember(link.run_id, revision, signature)
+            return
         interval = None
         if first and modern:
             if self.metrics:
@@ -516,7 +524,7 @@ class OutcomeReporter:
             span.summary.outputs.update(fields)
             span.summary.outputs["本轮结果"] = VERDICTS[kind]
             label = STAGE_LABELS.get(stage) or _CHILDREN.get(stage)
-            if label and kind != "cancelled":
+            if label and kind not in {"cancelled", "superseded"}:
                 span.summary.outputs["失败环节"] = label
                 span.metadata["stage"] = label
             if interval:
@@ -529,6 +537,9 @@ class OutcomeReporter:
                 if duration is not None:
                     span.summary.outputs["总耗时毫秒"] = duration
                     span.metadata["total_duration_ms"] = duration
+                else:
+                    span.summary.outputs["总耗时"] = "未记录"
+                    span.summary.outputs["计时说明"] = "缺少完整起止时间，仅记录结论"
                 if stats.get("batches"):
                     span.summary.outputs["索引批次数"] = stats["batches"]
         result = {"post_failure": "failure", "cancelled": "aborted"}.get(kind, kind)
