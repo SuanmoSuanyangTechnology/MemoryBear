@@ -24,6 +24,10 @@ from memory_storage_schema import MemoryNodeType
 SCAN_PAGE_SIZE = 500
 #: API ``reembedding_engine/inventory.py::INVENTORY_CHUNK_SIZE``.
 INVENTORY_CHUNK_SIZE = 5_000
+#: Maximum number of end_users materialized per fan-out page. Bounds the
+#: driver's resident memory to one inventory/insert/dispatch page regardless of
+#: how many end_users the workspace has.
+REEMBED_FANOUT_PAGE_SIZE = INVENTORY_CHUNK_SIZE
 
 
 class ReembedWorkspaceMissingError(RuntimeError):
@@ -157,7 +161,36 @@ class ReembedJobStore(Protocol):
         self, workspace_id: UUID, created_at: datetime | None, job_id: str
     ) -> bool: ...
 
-    def start_job_running(self, job_id: str, workspace_id: UUID) -> list[str]: ...
+    def start_job_running(self, job_id: str) -> bool:
+        """Transition an active job to running; return whether it applied.
+
+        ``False`` means the job is missing or no longer active and the caller
+        must not scan users, refresh counters or finalize it. The transition is
+        a separate transaction from the subsequent paged end_user scan: the
+        old single-transaction "user snapshot + transition" coupling is
+        intentionally dropped, so activation changes during the scan may be
+        observed. The ``memory_reembed_job_users`` rows remain the authority
+        for which users belong to the job.
+        """
+        ...
+
+    def active_end_user_page(
+        self,
+        workspace_id: UUID,
+        *,
+        after_end_user_id: str | None,
+        limit: int,
+    ) -> list[str]:
+        """Return one keyset page of active end_user ids ordered by ``id``.
+
+        ``after_end_user_id=None`` starts at the first page. Each subsequent
+        call passes the last id of the previous page and receives only ids
+        strictly greater than it in the column's ordering. A page shorter than
+        ``limit`` (or empty) ends the scan. ``limit <= 0`` returns an empty
+        list; an invalid cursor raises ``ValueError``. Pages use separate short
+        transactions, so rows may change between pages.
+        """
+        ...
 
     def mark_job_failed(
         self, job_id: str, *, error: str
@@ -167,11 +200,35 @@ class ReembedJobStore(Protocol):
 
     def workspace_missing_for_job(self, job_id: str) -> bool: ...
 
-    def ensure_job_users(self, job_id: str, node_counts: dict[str, int]) -> int: ...
+    def ensure_job_users(self, job_id: str, node_counts: dict[str, int]) -> int:
+        """Insert the job_user rows of one fan-out page, idempotently.
 
-    def claimable_end_users(
-        self, job_id: str, *, max_attempts: int, stale_before: datetime
-    ) -> list[str]: ...
+        Returns the number of rows actually inserted. Job counters are
+        refreshed once by the caller after all pages have been processed. Rows
+        skipped by the unique-conflict guard are not counted, so ``0`` means
+        the whole page was already present (not that it needs no dispatch).
+        """
+        ...
+
+    def claimable_end_users_page(
+        self,
+        job_id: str,
+        *,
+        max_attempts: int,
+        stale_before: datetime,
+        after_end_user_id: str | None,
+        limit: int,
+    ) -> list[str]:
+        """Return one keyset page of claimable end_user ids.
+
+        Rows are ordered by ``end_user_id`` (column collation), replacing the
+        former ``created_at`` ordering; dispatch order is not semantic.
+        ``after_end_user_id=None`` starts at the first page and later calls
+        pass the previous page's last id. ``limit <= 0`` returns an empty
+        list. Rows that stop matching the claimability predicate are skipped
+        and left to the reconciler.
+        """
+        ...
 
     def fail_stale_job_users(
         self, job_id: str, *, stale_before: datetime
@@ -179,10 +236,10 @@ class ReembedJobStore(Protocol):
         """Demote ``running`` rows older than ``stale_before`` to ``failed``.
 
         A stale ``running`` row belongs to a worker that died without writing
-        its outcome. ``claimable_end_users`` treats it as re-dispatchable, but
-        ``start_job_user`` only admits ``pending``/``failed``; without this
-        transition every re-dispatch would be skipped and the job could never
-        finalize. Returns the number of rows demoted.
+        its outcome. ``claimable_end_users_page`` treats it as re-dispatchable,
+        but ``start_job_user`` only admits ``pending``/``failed``; without
+        this transition every re-dispatch would be skipped and the job could
+        never finalize. Returns the number of rows demoted.
         """
         ...
 
@@ -370,6 +427,7 @@ __all__ = [
     "INVENTORY_CHUNK_SIZE",
     "JobSupersededError",
     "MarkFailedContext",
+    "REEMBED_FANOUT_PAGE_SIZE",
     "REEMBED_TARGETS",
     "ReembedAlertReporter",
     "ReembedDegradeCache",

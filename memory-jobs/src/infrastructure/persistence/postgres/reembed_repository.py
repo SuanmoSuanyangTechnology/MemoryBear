@@ -12,6 +12,7 @@ from __future__ import annotations
 import logging
 import uuid
 from datetime import datetime
+from itertools import islice
 from uuid import UUID
 
 from sqlalchemy import and_, case, exists, func, or_, select, update
@@ -211,32 +212,40 @@ class PostgresReembedJobStore(ReembedJobStore):
                 last_error=row.last_error,
             )
 
-    def claimable_end_users(
-        self, job_id: str, *, max_attempts: int, stale_before: datetime
+    def claimable_end_users_page(
+        self,
+        job_id: str,
+        *,
+        max_attempts: int,
+        stale_before: datetime,
+        after_end_user_id: str | None,
+        limit: int,
     ) -> list[str]:
+        """Keyset page over claimable job users ordered by end_user_id."""
         job_uuid = _as_uuid(job_id)
-        if job_uuid is None:
+        if job_uuid is None or limit <= 0:
             return []
         users = MemoryReembedJobUser
+        stmt = select(users.end_user_id).where(
+            users.job_id == job_uuid,
+            or_(
+                users.status == ReembedUserStatus.pending.value,
+                and_(
+                    users.status == ReembedUserStatus.failed.value,
+                    users.attempts < max_attempts,
+                ),
+                and_(
+                    users.status == ReembedUserStatus.running.value,
+                    users.attempts < max_attempts,
+                    users.updated_at < stale_before,
+                ),
+            ),
+        )
+        if after_end_user_id is not None:
+            stmt = stmt.where(users.end_user_id > after_end_user_id)
         with self._sessions.begin() as session:
             rows = session.execute(
-                select(users.end_user_id)
-                .where(
-                    users.job_id == job_uuid,
-                    or_(
-                        users.status == ReembedUserStatus.pending.value,
-                        and_(
-                            users.status == ReembedUserStatus.failed.value,
-                            users.attempts < max_attempts,
-                        ),
-                        and_(
-                            users.status == ReembedUserStatus.running.value,
-                            users.attempts < max_attempts,
-                            users.updated_at < stale_before,
-                        ),
-                    ),
-                )
-                .order_by(users.created_at.asc())
+                stmt.order_by(users.end_user_id.asc()).limit(limit)
             ).all()
         return [str(row[0]) for row in rows]
 
@@ -246,13 +255,14 @@ class PostgresReembedJobStore(ReembedJobStore):
         """Demote stale ``running`` rows to ``failed`` so a retry can claim them.
 
         A worker killed without a chance to write back (SIGKILL, hard timeout,
-        killed container) leaves its row in ``running``. ``claimable_end_users``
-        still selects it, but ``start_job_user`` only admits ``pending`` /
-        ``failed``, so the re-dispatched unit would be skipped forever and
-        ``finalize_job_if_complete`` would keep the job running. Recording the
-        row as ``failed`` is what the dead worker would have done; ``attempts``
-        stays as spent by ``start_job_user`` and ``last_error`` is left alone
-        (NULL still marks the worker-crashed shape).
+        killed container) leaves its row in ``running``.
+        ``claimable_end_users_page`` still selects it, but ``start_job_user``
+        only admits ``pending`` / ``failed``, so the re-dispatched unit would be
+        skipped forever and ``finalize_job_if_complete`` would keep the job
+        running. Recording the row as ``failed`` is what the dead worker would
+        have done; ``attempts`` stays as spent by ``start_job_user`` and
+        ``last_error`` is left alone (NULL still marks the worker-crashed
+        shape).
         """
         job_uuid = _as_uuid(job_id)
         if job_uuid is None:
@@ -275,24 +285,16 @@ class PostgresReembedJobStore(ReembedJobStore):
 
     # ----------------------------------------------------------------- writes
 
-    def start_job_running(self, job_id: str, workspace_id: UUID) -> list[str]:
-        """Read active end users and mark the job running in one transaction.
+    def start_job_running(self, job_id: str) -> bool:
+        """Mark an active job running without overwriting its first start.
 
-        Mirrors the API's single-transaction fan-out setup
-        (``memory_reembed_orchestrator.run_job``): the user snapshot and the
-        pending/running -> running transition commit together, and a repeated
-        dispatch must not overwrite the first ``started_at``.
+        Returns ``False`` when the job is missing or no longer active, in
+        which case the fan-out must not read users or dispatch units.
         """
         job_uuid = _as_uuid(job_id)
         if job_uuid is None:
-            return []
+            return False
         with self._sessions.begin() as session:
-            rows = session.execute(
-                select(EndUser.id).where(
-                    EndUser.workspace_id == workspace_id,
-                    EndUser.is_active.is_(True),
-                )
-            ).all()
             updated = session.execute(
                 update(MemoryReembedJob)
                 .where(
@@ -308,10 +310,33 @@ class PostgresReembedJobStore(ReembedJobStore):
                 )
                 .execution_options(synchronize_session=False)
             )
-            if not updated.rowcount:
-                # The job became terminal between snapshot and fan-out; do
-                # not inventory or dispatch units for it.
-                return []
+        return bool(updated.rowcount)
+
+    def active_end_user_page(
+        self,
+        workspace_id: UUID,
+        *,
+        after_end_user_id: str | None,
+        limit: int,
+    ) -> list[str]:
+        """Keyset page over active end_users ordered by primary key id."""
+        if limit <= 0:
+            return []
+        stmt = select(EndUser.id).where(
+            EndUser.workspace_id == workspace_id,
+            EndUser.is_active.is_(True),
+        )
+        if after_end_user_id is not None:
+            cursor = _as_uuid(after_end_user_id)
+            if cursor is None:
+                raise ValueError(
+                    f"invalid end_user pagination cursor: {after_end_user_id!r}"
+                )
+            stmt = stmt.where(EndUser.id > cursor)
+        with self._sessions.begin() as session:
+            rows = session.execute(
+                stmt.order_by(EndUser.id.asc()).limit(limit)
+            ).all()
         return [str(row[0]) for row in rows]
 
     def mark_job_failed(
@@ -361,51 +386,42 @@ class PostgresReembedJobStore(ReembedJobStore):
         return context
 
     def ensure_job_users(self, job_id: str, node_counts: dict[str, int]) -> int:
+        """Insert one fan-out page of job_user rows, idempotently.
+
+        The page is split again so a single INSERT stays well below
+        PostgreSQL's 65535 bind parameter limit. The caller refreshes the job
+        counters once after all pages have been processed.
+        """
         job_uuid = _as_uuid(job_id)
         if job_uuid is None:
             return 0
         now = utc_now_naive()
+        inserted = 0
         with self._sessions.begin() as session:
-            if node_counts:
-                items = list(node_counts.items())
-                for start in range(0, len(items), _ENSURE_JOB_USERS_BATCH_SIZE):
-                    batch = items[start : start + _ENSURE_JOB_USERS_BATCH_SIZE]
-                    session.execute(
-                        pg_insert(MemoryReembedJobUser)
-                        .values(
-                            [
-                                {
-                                    "id": uuid.uuid4(),
-                                    "job_id": job_uuid,
-                                    "end_user_id": end_user_id,
-                                    "status": ReembedUserStatus.pending.value,
-                                    "total_nodes": total_nodes,
-                                    "created_at": now,
-                                    "updated_at": now,
-                                }
-                                for end_user_id, total_nodes in batch
-                            ]
-                        )
-                        .on_conflict_do_nothing(
-                            index_elements=["job_id", "end_user_id"],
-                        )
+            entries = iter(node_counts.items())
+            while batch := list(islice(entries, _ENSURE_JOB_USERS_BATCH_SIZE)):
+                result = session.execute(
+                    pg_insert(MemoryReembedJobUser)
+                    .values(
+                        [
+                            {
+                                "id": uuid.uuid4(),
+                                "job_id": job_uuid,
+                                "end_user_id": end_user_id,
+                                "status": ReembedUserStatus.pending.value,
+                                "total_nodes": total_nodes,
+                                "created_at": now,
+                                "updated_at": now,
+                            }
+                            for end_user_id, total_nodes in batch
+                        ]
                     )
-            counters = session.execute(
-                select(
-                    func.count(MemoryReembedJobUser.id),
-                    func.coalesce(func.sum(MemoryReembedJobUser.total_nodes), 0),
-                ).where(MemoryReembedJobUser.job_id == job_uuid)
-            ).one()
-            session.execute(
-                update(MemoryReembedJob)
-                .where(MemoryReembedJob.id == job_uuid)
-                .values(
-                    total_end_users=int(counters[0] or 0),
-                    total_nodes=int(counters[1] or 0),
+                    .on_conflict_do_nothing(
+                        index_elements=["job_id", "end_user_id"],
+                    )
                 )
-                .execution_options(synchronize_session=False)
-            )
-        return int(counters[0] or 0)
+                inserted += max(int(result.rowcount or 0), 0)
+        return inserted
 
     def start_job_user(self, job_id: str, end_user_id: str) -> int:
         job_uuid = _as_uuid(job_id)
