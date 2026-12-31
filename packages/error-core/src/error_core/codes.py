@@ -594,7 +594,7 @@ def coerce_code(value: BizCode | int | str | None) -> int | None:
         return value
     if isinstance(value, str):
         stripped = value.strip()
-        if stripped.isdigit():
+        if stripped.isascii() and stripped.isdigit():
             return int(stripped)
         mapped = ERROR_CODE_TO_BIZ_CODE.get(stripped)
         if mapped is not None:

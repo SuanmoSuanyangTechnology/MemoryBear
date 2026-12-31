@@ -10,6 +10,7 @@ from importlib.resources import files
 from types import MappingProxyType
 
 from .codes import BizCode, code_name, coerce_code
+from .i18n import normalize_locale
 
 logger = logging.getLogger(__name__)
 
@@ -37,7 +38,8 @@ def load_catalogs() -> Mapping[str, Mapping[str, str]]:
 
 def code_catalog(locale: str | None = None) -> Mapping[str, str]:
     catalogs = load_catalogs()
-    selected = locale if locale in catalogs else _DEFAULT_LOCALE
+    normalized = normalize_locale(locale)
+    selected = normalized if normalized in catalogs else _DEFAULT_LOCALE
     return catalogs[selected]
 
 
@@ -60,7 +62,8 @@ def user_message(
         logger.warning("unlocalized_error_code code=%s locale=%s", code, locale)
         return None
     catalogs = load_catalogs()
-    selected = locale if locale in catalogs else _DEFAULT_LOCALE
+    normalized = normalize_locale(locale)
+    selected = normalized if normalized in catalogs else _DEFAULT_LOCALE
     template = catalogs[selected].get(name) or catalogs[_DEFAULT_LOCALE].get(name)
     if template is None:
         logger.warning("unlocalized_error_code code=%s locale=%s", name, locale)
@@ -75,14 +78,19 @@ def user_message(
 
 
 def fallback_message(http_status: int, locale: str | None = None) -> str:
-    selected = locale if locale in load_catalogs() else _DEFAULT_LOCALE
+    normalized = normalize_locale(locale)
+    selected = normalized if normalized in load_catalogs() else _DEFAULT_LOCALE
     if http_status >= 500:
         return (
             "Service is temporarily unavailable, please try again later"
             if selected == "en"
             else "服务暂时不可用，请稍后重试"
         )
-    return "请求处理失败，请检查后重试" if selected == "zh" else "Request failed, please check and try again"
+    return (
+        "请求处理失败，请检查后重试"
+        if selected == "zh"
+        else "Request failed, please check and try again"
+    )
 
 
 def _is_known(numeric: int) -> bool:
