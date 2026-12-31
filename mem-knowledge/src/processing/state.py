@@ -453,23 +453,36 @@ def cancel(db: Session, doc: Document, *, deleting: bool = False) -> None:
         _save(db, run)
 
 
-def supersede(db: Session, document_ids: list[uuid.UUID]) -> dict[uuid.UUID, int]:
-    """换模型时批量关闭旧轮次，已完成的文档保留原结论。"""
+def supersede(
+    db: Session, document_ids: list[uuid.UUID], *, deleting: bool = False,
+) -> dict[uuid.UUID, int]:
+    """只处理已锁定文档的最新轮次。换模型保留终态，批量删除与单条删除一致。"""
     latest = db.execute(
         select(Run.document_id, Run.run_id, Run.run_seq, Run.document_status)
         .where(Run.document_id.in_(document_ids))
         .distinct(Run.document_id)
         .order_by(Run.document_id, Run.run_seq.desc())
     ).all()
+    if deleting:
+        settled = [
+            r.run_id for r in latest
+            if r.document_status not in IN_FLIGHT and r.document_status != "deleting"
+        ]
+        if settled:
+            db.execute(
+                update(Run).where(Run.run_id.in_(settled))
+                .values(document_status="deleting", revision=Run.revision + 1)
+            )
     active = [r.run_id for r in latest if r.document_status in IN_FLIGHT]
     if active:
         now = utcnow_naive()
+        reason = None if deleting else "superseded"
         db.execute(
             update(Run).where(Run.run_id.in_(active), Run.document_status.in_(IN_FLIGHT))
             .values(
-                document_status="cancelled", status_detail="superseded",
+                document_status="deleting" if deleting else "cancelled", status_detail=reason,
                 task_status=case((Run.task_status == "completed", "completed"), else_="cancelled"),
-                error_code="superseded", ingest_finished_at=now, revision=Run.revision + 1,
+                error_code=reason, ingest_finished_at=now, revision=Run.revision + 1,
             )
         )
         db.execute(
@@ -477,6 +490,7 @@ def supersede(db: Session, document_ids: list[uuid.UUID]) -> dict[uuid.UUID, int
             .values(
                 status=case((Stage.started_at.is_(None), "not_run"), else_="cancelled"),
                 ended_at=case((Stage.started_at.is_not(None), now), else_=None),
+                **({"error_code": None} if deleting else {}),
             )
         )
     return {r.document_id: r.run_seq for r in latest}

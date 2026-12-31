@@ -214,7 +214,6 @@ class TaskDispatcher:
 
                 doc_id, batch, existing = registered
                 try:
-                    unpublished = isinstance(exc, TaskNotPublishedError)
                     dispatch_failed(
                         self._runtime, doc_id, batch, unpublished=unpublished,
                         restore_ready=existing,

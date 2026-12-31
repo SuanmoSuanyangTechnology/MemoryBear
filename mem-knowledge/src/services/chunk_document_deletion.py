@@ -59,6 +59,8 @@ def request_deletions(
     failures = dict.fromkeys(set(document_ids).difference(live), "KB_DOCUMENT_UNAVAILABLE")
 
     def register(ids: list[uuid.UUID]) -> None:
+        # 与撤下文档和清理登记共用保存点，失败拆批时一起回滚。
+        processing.supersede(db, ids, deleting=True)
         db.execute(
             update(Document).where(Document.kb_id == kb_id, Document.id.in_(ids))
             .values(**_withdrawal_values())
