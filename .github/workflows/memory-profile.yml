@@ -2,17 +2,74 @@ name: Memory Profile Checks
 
 on:
   pull_request:
-    paths:
-      - 'memory-profile/**'
-      - 'packages/auth-sdk/**'
-      - 'packages/memory-contracts/**'
-      - '.github/workflows/memory-profile.yml'
 
 permissions:
   contents: read
 
 jobs:
-  check:
+  profile-changes:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      touched: ${{ steps.filter.outputs.touched }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Decide whether memory-profile changed
+        id: filter
+        run: |
+          CHANGED=$(git diff --name-only "${{ github.event.pull_request.base.sha }}...HEAD" -- \
+            'memory-profile/' 'packages/auth-sdk/' 'packages/memory-contracts/' \
+            '.github/workflows/memory-profile.yml')
+          if [ -z "$CHANGED" ]; then
+            echo "touched=false" >> "$GITHUB_OUTPUT"
+            {
+              echo "## 不适用"
+              echo ""
+              echo "本 PR 未改动 memory-profile 或它的依赖包，检查未执行。"
+            } >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "touched=true" >> "$GITHUB_OUTPUT"
+            {
+              echo "## 将执行"
+              echo ""
+              echo '```'
+              printf '%s\n' "$CHANGED"
+              echo '```'
+            } >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+  # 纯静态检查不装业务依赖：依赖解析失败时它照样给出 lint 结论，
+  # 不会被 uv 的解析冲突连坐（#2944）。
+  profile-lint:
+    needs: profile-changes
+    if: needs.profile-changes.outputs.touched == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: memory-profile
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Install ruff
+        run: pip install ruff==0.16.7
+
+      - name: Lint
+        run: ruff check .
+
+      - name: Import boundaries
+        run: python scripts/check_import_boundaries.py
+
+  profile-contract:
+    needs: profile-changes
+    if: needs.profile-changes.outputs.touched == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 20
     defaults:
@@ -37,13 +94,21 @@ jobs:
             packages/memory-contracts/pyproject.toml
 
       - name: Install dependencies
+        id: deps
         run: uv sync --frozen
 
-      - name: Lint
-        run: uv run ruff check .
+      - name: 环境失败，未执行
+        if: failure() && steps.deps.outcome == 'failure'
+        run: |
+          echo "::error title=环境失败，未执行::依赖安装失败，外部契约检查未执行。"
+          {
+            echo "## 环境失败，未执行"
+            echo ""
+            echo "依赖安装失败，外部契约检查没有运行。这既不是契约通过，也不是契约不通过。"
+            echo ""
+            echo "先看 \`Install dependencies\` 步骤的日志。修好依赖后重跑本检查。"
+          } >> "$GITHUB_STEP_SUMMARY"
 
-      - name: Import boundaries
-        run: uv run python scripts/check_import_boundaries.py
-
+      # --no-sync：依赖已在上面装好，这里只跑脚本，避免二次解析锁定文件。
       - name: External API contract
-        run: uv run python scripts/check_external_api_contract.py
+        run: uv run --no-sync python scripts/check_external_api_contract.py

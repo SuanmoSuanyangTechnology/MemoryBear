@@ -6,10 +6,44 @@ on:
 permissions:
   contents: read
   issues: read
-  pull-requests: write
 
 jobs:
+  api-changes:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      api: ${{ steps.filter.outputs.api }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Decide whether API files changed
+        id: filter
+        run: |
+          CHANGED=$(git diff --name-only "${{ github.event.pull_request.base.sha }}...HEAD" -- 'api/app/' 'api/scripts/' 'api/requirements-openapi.txt' 'api/pyproject.toml' 'api/uv.lock' 'api/openapi-baseline.json' '.github/workflows/api-breaking-change.yml')
+          if [ -z "$CHANGED" ]; then
+            echo "api=false" >> "$GITHUB_OUTPUT"
+            {
+              echo "## 不适用"
+              echo ""
+              echo "本 PR 未改动 API 相关文件，OpenAPI 契约检查未执行。"
+            } >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "api=true" >> "$GITHUB_OUTPUT"
+            {
+              echo "## 将执行"
+              echo ""
+              echo "改动的 API 文件："
+              echo '```'
+              printf '%s\n' "$CHANGED"
+              echo '```'
+            } >> "$GITHUB_STEP_SUMMARY"
+          fi
+
   openapi-diff:
+    needs: api-changes
+    if: needs.api-changes.outputs.api == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
@@ -18,22 +52,7 @@ jobs:
           fetch-depth: 0
           ref: ${{ github.sha }}
 
-      - name: Check if API files changed
-        id: filter
-        run: |
-          CHANGED=$(git diff --name-only ${{ github.event.pull_request.base.sha }}...HEAD -- 'api/app/' 'api/scripts/' 'api/requirements-openapi.txt' 'api/pyproject.toml' 'api/uv.lock' 'api/openapi-baseline.json' '.github/workflows/api-breaking-change.yml')
-          if [ -z "$CHANGED" ]; then
-            echo "skip=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "skip=false" >> "$GITHUB_OUTPUT"
-          fi
-
-      - name: Skip if no API changes
-        if: steps.filter.outputs.skip == 'true'
-        run: echo "No API files changed, skipping check."
-
       - name: Setup Python
-        if: steps.filter.outputs.skip == 'false'
         uses: actions/setup-python@v5
         with:
           python-version: "3.12"
@@ -41,7 +60,6 @@ jobs:
       # Cache uv's wheel cache so syncs reuse downloaded wheels and sdist
       # builds instead of rebuilding owlready2/datrie on every run.
       - name: Setup uv
-        if: steps.filter.outputs.skip == 'false'
         uses: astral-sh/setup-uv@v6
         with:
           version: "0.7.12"
@@ -50,7 +68,7 @@ jobs:
           github-token: ${{ github.token }}
 
       - name: Install dependencies
-        if: steps.filter.outputs.skip == 'false'
+        id: deps
         run: |
           pip install packaging==25.0
           cd api
@@ -61,15 +79,25 @@ jobs:
           .venv-openapi/bin/python scripts/check_openapi_dependencies.py
           .venv-openapi/bin/python -m unittest discover -s scripts -p 'test_openapi_*.py'
 
+      - name: 环境失败，未执行
+        if: failure() && steps.deps.outcome == 'failure'
+        run: |
+          echo "::error title=环境失败，未执行::依赖安装失败，OpenAPI 契约检查未执行。"
+          {
+            echo "## 环境失败，未执行"
+            echo ""
+            echo "依赖安装失败，OpenAPI 契约检查没有运行。这既不是接口兼容，也不是接口不兼容。"
+            echo ""
+            echo "先看 \`Install dependencies\` 步骤的日志。修好依赖后重跑本检查。"
+          } >> "$GITHUB_STEP_SUMMARY"
+
       - name: Export current OpenAPI schema
-        if: steps.filter.outputs.skip == 'false'
         run: |
           cd api
           .venv-openapi/bin/python scripts/export_openapi.py --isolated --v1-only -o openapi-current.json --audit-output openapi-current-audit.json
 
       # Compare the target branch with the merged result, including target-side changes.
       - name: Export PR base OpenAPI schema
-        if: steps.filter.outputs.skip == 'false'
         id: pr_base
         run: |
           set -e
@@ -101,7 +129,6 @@ jobs:
           echo "exported=true" >> "$GITHUB_OUTPUT"
 
       - name: Check breaking approval label
-        if: steps.filter.outputs.skip == 'false'
         id: approval
         env:
           GH_TOKEN: ${{ github.token }}
@@ -114,12 +141,10 @@ jobs:
           fi
 
       - name: Install oasdiff
-        if: steps.filter.outputs.skip == 'false'
         run: |
           curl -sSfL https://raw.githubusercontent.com/Tufin/oasdiff/main/install.sh | sudo sh
 
       - name: Run OpenAPI breaking change checks
-        if: steps.filter.outputs.skip == 'false'
         id: api_diff
         env:
           API_BREAKING_APPROVED: ${{ steps.approval.outputs.approved }}
@@ -325,15 +350,8 @@ jobs:
             fi
           fi
 
-      - name: Comment PR
-        if: always() && steps.filter.outputs.skip == 'false' && hashFiles('api/oasdiff-report.md') != ''
-        uses: marocchino/sticky-pull-request-comment@v2
-        with:
-          header: oasdiff
-          path: api/oasdiff-report.md
-
       - name: Upload contract evidence
-        if: always() && steps.filter.outputs.skip == 'false'
+        if: always()
         uses: actions/upload-artifact@v4
         with:
           name: openapi-contract-evidence
@@ -342,3 +360,42 @@ jobs:
             api/openapi-pr-base.json
             api/openapi-*-audit.json
             api/oasdiff-report.md
+
+  # 通知不是检查。它单独成一个 job：拿不到评论权限时不会把 openapi-diff 染红，
+  # 报告仍然留在上面那一步的 Actions Summary 和 artifact 里。
+  openapi-comment:
+    needs: openapi-diff
+    if: >-
+      !cancelled()
+      && needs.openapi-diff.result != 'skipped'
+      && github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: write
+    steps:
+      - name: Download contract evidence
+        id: download
+        continue-on-error: true
+        uses: actions/download-artifact@v4
+        with:
+          name: openapi-contract-evidence
+          path: openapi-contract-evidence
+
+      - name: 评论不可用
+        if: steps.download.outcome == 'failure'
+        run: |
+          echo "::warning title=评论不可用::契约证据下载失败，报告没有写入 PR 评论。"
+          {
+            echo "## 评论不可用"
+            echo ""
+            echo "契约证据下载失败，报告没有写入 PR 评论。检查结果不受影响，报告以 artifact 和 Actions Summary 为准。"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Comment PR
+        if: hashFiles('openapi-contract-evidence/api/oasdiff-report.md') != ''
+        uses: marocchino/sticky-pull-request-comment@v2
+        with:
+          header: oasdiff
+          path: openapi-contract-evidence/api/oasdiff-report.md

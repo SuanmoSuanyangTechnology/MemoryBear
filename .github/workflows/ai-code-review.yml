@@ -29,7 +29,22 @@ jobs:
       github.event.pull_request.head.repo.full_name == github.repository
       && github.actor != 'dependabot[bot]'
     steps:
+      - name: Check review credentials
+        env:
+          TOKEN: ${{ secrets.DASHSCOPE_API_KEY }}
+        run: |
+          if [ -z "$TOKEN" ]; then
+            echo "::error title=审查不可用::缺少 DASHSCOPE_API_KEY，AI 代码审查未执行。"
+            {
+              echo "## 审查不可用"
+              echo ""
+              echo "缺少 \`DASHSCOPE_API_KEY\`，AI 代码审查未执行。该检查只提醒，不参与合并门禁。"
+            } >> "$GITHUB_STEP_SUMMARY"
+            exit 1
+          fi
+
       - name: OpenCodeReview
+        id: review
         # 固定到具体 commit SHA：tag 是可变引用，而该 action 会取得
         # LLM 密钥与 PR 写权限，固定 SHA 可避免上游改动被自动引入
         uses: alibaba/open-code-review@579b9319151aa734f2d25df6e59efa59eec5a577 # v1.12.10
@@ -57,3 +72,13 @@ jobs:
           # 增量模式：只追加新发现，不重复评论已存在的问题
           incremental: "true"
           sticky_summary: "true"
+
+      - name: 审查不可用
+        if: failure() && steps.review.outcome == 'failure'
+        run: |
+          echo "::warning title=审查不可用::审查服务执行失败，本次没有审查结论。"
+          {
+            echo "## 审查不可用"
+            echo ""
+            echo "审查服务执行失败，本次没有审查结论。该检查只提醒，不参与合并门禁；日志见 \`OpenCodeReview\` 步骤。"
+          } >> "$GITHUB_STEP_SUMMARY"

@@ -2,10 +2,6 @@ name: grpc-contract
 
 on:
   pull_request:
-    paths:
-      - "proto/**"
-      - "packages/memorybear-grpc/**"
-      - ".github/workflows/grpc-contract.yml"
   push:
     branches: [develop, main]
     paths:
@@ -17,33 +13,93 @@ permissions:
   contents: read
 
 jobs:
-  contract:
+  grpc-changes:
+    if: github.event_name == 'pull_request'
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 5
+    outputs:
+      touched: ${{ steps.filter.outputs.touched }}
     steps:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
+
+      - name: Decide whether proto changed
+        id: filter
+        run: |
+          CHANGED=$(git diff --name-only "${{ github.event.pull_request.base.sha }}...HEAD" -- \
+            'proto/' 'packages/memorybear-grpc/' '.github/workflows/grpc-contract.yml')
+          if [ -z "$CHANGED" ]; then
+            echo "touched=false" >> "$GITHUB_OUTPUT"
+            {
+              echo "## 不适用"
+              echo ""
+              echo "本 PR 未改动 proto 或生成的 gRPC 代码，契约检查未执行。"
+            } >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "touched=true" >> "$GITHUB_OUTPUT"
+            {
+              echo "## 将执行"
+              echo ""
+              echo '```'
+              printf '%s\n' "$CHANGED"
+              echo '```'
+            } >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+  grpc-contract:
+    needs: grpc-changes
+    # push 事件不走 changes 判定，pull_request 由 changes 决定是否需要跑。
+    if: always() && (github.event_name == 'push' || needs.grpc-changes.outputs.touched == 'true')
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      # PR 用真实目标分支做 breaking 基线，release/* 的 PR 不再拿 develop 兜底。
+      BASE_REF: ${{ github.base_ref }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
       - uses: bufbuild/buf-setup-action@v1
         with:
           version: "1.47.2"
           # Authenticated release lookup; unauthenticated calls hit the shared
           # runner IP's GitHub API rate limit.
           github_token: ${{ secrets.GITHUB_TOKEN }}
+
       - name: buf lint
         run: buf lint proto
-      - name: buf breaking (skip until a baseline exists on develop)
+
+      - name: buf breaking
         run: |
-          if git cat-file -e origin/develop:proto/buf.yaml 2>/dev/null; then
-            buf breaking proto --against ".git#branch=origin/develop,subdir=proto"
+          BASELINE="origin/${BASE_REF:-develop}"
+          if git cat-file -e "$BASELINE:proto/buf.yaml" 2>/dev/null; then
+            buf breaking proto --against ".git#branch=$BASELINE,subdir=proto"
           else
-            echo "no proto baseline on develop yet; skipping breaking check"
+            echo "no proto baseline on $BASELINE yet; skipping breaking check"
           fi
+
       - uses: astral-sh/setup-uv@v6
         with:
           python-version: "3.12"
+
+      - name: Install dependencies
+        id: deps
+        run: uv sync --project packages/memorybear-grpc
+
+      - name: 环境失败，未执行
+        if: failure() && steps.deps.outcome == 'failure'
+        run: |
+          echo "::error title=环境失败，未执行::依赖安装失败，生成代码一致性检查未执行。"
+          {
+            echo "## 环境失败，未执行"
+            echo ""
+            echo "依赖安装失败，生成代码一致性检查没有运行。"
+          } >> "$GITHUB_STEP_SUMMARY"
+
       - name: generated code is up to date
         run: |
-          uv run --project packages/memorybear-grpc python proto/gen_proto.py
+          uv run --no-sync --project packages/memorybear-grpc python proto/gen_proto.py
           git diff --exit-code -- packages/memorybear-grpc/src
           test -z "$(git status --porcelain -- packages/memorybear-grpc/src)"
