@@ -140,6 +140,7 @@ def run_worker(runtime: ProcessRuntime, stop: Event) -> None:
     from ..services.chunk_document_deletion import resume_deletions
     from ..services.chunk_handoffs import resume_handoffs
     from ..services.chunk_rebuild import rebuild_once
+    from ..services.document_status import resume_status_repairs
     from ..services.file_cleanup import resume_file_deletions
 
     path = Path(runtime.settings.kb_worker_health_state_file)
@@ -150,7 +151,10 @@ def run_worker(runtime: ProcessRuntime, stop: Event) -> None:
         _check_dependencies(runtime)
         transition_worker_state(path, WorkerPhase.READY)
         workers = _worker_count(runtime)
-        background = (resume_handoffs, resume_deletions, resume_file_deletions, rebuild_once)
+        background = (
+            resume_handoffs, resume_deletions, resume_file_deletions, rebuild_once,
+            resume_status_repairs,
+        )
         with (
             ThreadPoolExecutor(max_workers=workers) as pool,
             ThreadPoolExecutor(len(background)) as jobs,

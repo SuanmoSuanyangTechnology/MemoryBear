@@ -286,12 +286,8 @@ async def list_documents(
         allowed.update(document_filters)
     check_query(request, allowed)
     async with runtime.database.async_session() as db:
-        if document_filters.intersection(request.query_params):
-            knowledge = await document_v1_service.require_owned_knowledge(db, kb_id, principal)
-        else:
-            knowledge = await document_v1_service.require_knowledge(db, kb_id, principal)
-            if manager:
-                await document_v1_service.require_workspace(db, principal)
+        await document_v1_service.require_workspace(db, principal)
+        knowledge = await document_v1_service.require_knowledge(db, kb_id, principal)
         total, items = await document_service.list_documents(
             db, knowledge, principal, parent_id=parent_id, page=page, pagesize=pagesize,
             orderby=orderby, desc=desc, keywords=keywords, document_ids=document_ids,

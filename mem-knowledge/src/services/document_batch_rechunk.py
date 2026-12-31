@@ -47,7 +47,7 @@ async def _confirm_policy(
             Document.chunks_delete_requested_at.is_(None),
         ))
         if document is None:
-            raise KnowledgeError.from_code("KB_DOCUMENT_UNAVAILABLE")
+            raise KnowledgeError.from_code("KB_DOCUMENT_NOT_FOUND")
         await confirm_pending_document(db, document)
         await db.commit()
 
@@ -120,7 +120,10 @@ async def rechunk_documents(
                 try:
                     await _confirm_policy(runtime, scope, snapshot.document_id)
                 except KnowledgeError as exc:
-                    failures[snapshot.document_id] = exc.code
+                    failures[snapshot.document_id] = (
+                        "KB_DOCUMENT_UNAVAILABLE" if exc.code == "KB_DOCUMENT_NOT_FOUND"
+                        else exc.code
+                    )
                     continue
             group.append(snapshot)
         results = await asyncio.gather(*(

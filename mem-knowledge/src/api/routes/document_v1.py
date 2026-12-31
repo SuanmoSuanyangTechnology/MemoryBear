@@ -61,8 +61,8 @@ async def patch_document_configuration(
     check_query(request, set())
     if isinstance(body, DocumentStatusPatch):
         return success(
-            await service.patch_document_status(
-                runtime, document_id, body.status, principal, request_locale(request),
+            await service.update_document(
+                runtime, document_id, body, principal, request_locale(request),
             )
         )
     async with runtime.database.async_session() as db:
