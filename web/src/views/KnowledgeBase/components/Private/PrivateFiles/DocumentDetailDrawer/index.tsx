@@ -25,12 +25,14 @@ export interface DocumentDetailDrawerRef {
 interface DocumentDetailDrawerProps {
   knowledgeBaseId: string;
   onStatusChange?: () => void;
+  liveRows?: ReadonlyMap<string, V1DocumentsItem>;
 }
 
 /** Full-screen detail drawer: file preview on the left, document info/metadata/chunks on the right. */
 const DocumentDetailDrawer = forwardRef<DocumentDetailDrawerRef, DocumentDetailDrawerProps>(({
   knowledgeBaseId,
   onStatusChange,
+  liveRows,
 }, ref) => {
   const { t } = useTranslation();
   const { message: messageApi } = App.useApp();
@@ -66,9 +68,20 @@ const DocumentDetailDrawer = forwardRef<DocumentDetailDrawerRef, DocumentDetailD
     setDetail,
     loadMoreChunks,
     reloadChunks,
-  } = useDocumentDetail({ documentId, knowledgeBaseId, enabled: visible, keywords });
+  } = useDocumentDetail({
+    documentId, knowledgeBaseId, enabled: visible, keywords,
+    processing: documentId ? liveRows?.get(documentId)?.processing_state : undefined,
+  });
 
-  const currentDocument = detail ?? activeDocument;
+  const live = documentId ? liveRows?.get(documentId) : undefined;
+  const selected = detail?.id === documentId ? detail : activeDocument;
+  const currentDocument = selected && live ? {
+    ...selected,
+    processing_state: live.processing_state,
+    progress: live.progress,
+    run: live.run,
+    chunk_num: live.chunk_num,
+  } : selected;
   const isParentChildMode = Boolean(currentDocument?.parent_child_mode);
   // Legacy Q&A documents are read-only: chunk editing/inserting is disabled.
   const isQa = isQaDocument(currentDocument);

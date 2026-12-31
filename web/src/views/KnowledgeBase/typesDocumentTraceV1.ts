@@ -53,7 +53,7 @@ export interface ProcessingState {
   postprocess_states?: PostprocessStates;
 }
 
-/** Stage child returned under postprocess (wiki / faq / graph). */
+/** Stage child returned under postprocess (wiki / faq / graph, and nested wiki_map). */
 export interface TraceStageChild {
   code: string;
   status: ProcessingStageStatus;
@@ -63,7 +63,7 @@ export interface TraceStageChild {
   attempt_count: number;
   error_code: string | null;
   message: string | null;
-  children: unknown[];
+  children: TraceStageChild[];
 }
 
 /** Main stage entry in Trace response. */

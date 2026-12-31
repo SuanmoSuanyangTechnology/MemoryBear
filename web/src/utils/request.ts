@@ -24,6 +24,7 @@ import i18n from '@/i18n'
  */
 export interface RawResponseConfig extends AxiosRequestConfig {
   rawResponse?: boolean;
+  backgroundPoll?: boolean;
 }
 
 /**
@@ -289,7 +290,7 @@ service.interceptors.response.use(
           const retryAfter = parseRetryAfter(response.headers?.['retry-after'] || response.headers?.['Retry-After'])
           if (retryAfter) lastRetryAfter = retryAfter
         }
-        if (responseData.msg) {
+        if (responseData.msg && !(response.config as RawResponseConfig).backgroundPoll) {
           message.warning(responseData.msg)
         }
         return Promise.reject(responseData);
@@ -388,7 +389,7 @@ service.interceptors.response.use(
         }
         break;
     }
-    message.warning(msg);
+    if (!error.config?.backgroundPoll) message.warning(msg);
     return Promise.reject(error);
   }
 );

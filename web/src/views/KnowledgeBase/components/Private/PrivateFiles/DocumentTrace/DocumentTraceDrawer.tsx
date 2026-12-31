@@ -1,6 +1,7 @@
 import { forwardRef, useCallback, useEffect, useImperativeHandle, useMemo, useRef, useState } from 'react';
-import { App, Button, Flex, Tooltip } from 'antd';
+import { App, Button, Empty, Flex, Skeleton, Tooltip } from 'antd';
 import { ReloadOutlined } from '@ant-design/icons';
+import axios from 'axios';
 import clsx from 'clsx';
 import { useTranslation } from 'react-i18next';
 
@@ -27,6 +28,7 @@ import {
   buildDocumentTrace,
   formatTraceDuration,
   getProcessingStateSignature,
+  isInaccessibleError,
   isNewerTrace,
   type DocumentTrace,
 } from './utils';
@@ -40,7 +42,7 @@ interface DocumentTraceDrawerProps {
   /** Called after a retry request succeeds so the list can reload. */
   onRefreshList?: () => void;
   /** Jump to a Wiki page from the postprocess Wiki list. */
-  onOpenWikiPage?: (pageId: string) => void;
+  onOpenWikiPage?: (pageId: string) => Promise<boolean> | void;
   /** Notifies the parent when the drawer opens or closes. */
   onOpenChange?: (open: boolean) => void;
 }
@@ -62,12 +64,14 @@ const DocumentTraceDrawer = forwardRef<DocumentTraceDrawerRef, DocumentTraceDraw
   const [expanded, setExpanded] = useState<boolean | null>(null);
   const [refreshing, setRefreshing] = useState(false);
   const [retrying, setRetrying] = useState(false);
+  const [loadError, setLoadError] = useState<'unavailable' | 'error' | 'stale' | null>(null);
   const [isSmallScreen, setIsSmallScreen] = useState(() =>
     typeof window !== 'undefined'
     && typeof window.matchMedia === 'function'
     && window.matchMedia('(max-width: 640px)').matches);
   const documentRef = useRef<V1DocumentsItem | null>(null);
   const responseRef = useRef<V1DocumentTrace | null>(null);
+  const abortRef = useRef<AbortController | null>(null);
   const requestSeqRef = useRef(0);
   const visibleRef = useRef(false);
   const followUpCountRef = useRef(0);
@@ -104,10 +108,56 @@ const DocumentTraceDrawer = forwardRef<DocumentTraceDrawerRef, DocumentTraceDraw
     refreshListRef.current?.();
   }, []);
 
+  const abortInFlight = useCallback(() => {
+    abortRef.current?.abort();
+    abortRef.current = null;
+  }, []);
+
+  const fetchTrace = useCallback((silent = false, manual = false): Promise<void> => {
+    const current = documentRef.current;
+    if (!current?.id) return Promise.resolve();
+    const kbId = current.kb_id || knowledgeBaseId;
+    if (!kbId) return Promise.resolve();
+    abortInFlight();
+    const controller = new AbortController();
+    abortRef.current = controller;
+    const seq = ++requestSeqRef.current;
+    if (!silent) setRefreshing(true);
+    if (manual) {
+      clearFollowUp();
+      followUpCountRef.current = 0;
+    }
+    return getDocumentTraceV1(kbId, current.id, controller.signal)
+      .then((next) => {
+        if (seq !== requestSeqRef.current || controller.signal.aborted) return;
+        const previous = responseRef.current;
+        if (!isNewerTrace(next, previous)) return;
+        responseRef.current = next;
+        setResponse(next);
+        setLoadError(null);
+        notifyListOnStateChange(next);
+      })
+      .catch((error) => {
+        if (seq !== requestSeqRef.current || controller.signal.aborted || axios.isCancel(error)) return;
+        if (isInaccessibleError(error)) {
+          responseRef.current = null;
+          setResponse(null);
+          setLoadError('unavailable');
+          return;
+        }
+        setLoadError(responseRef.current ? 'stale' : 'error');
+      })
+      .finally(() => {
+        if (seq !== requestSeqRef.current) return;
+        setRefreshedAt(Date.now());
+        if (!silent) setRefreshing(false);
+      });
+  }, [abortInFlight, clearFollowUp, knowledgeBaseId, notifyListOnStateChange]);
+
   useImperativeHandle(ref, () => ({
     handleOpen: (item) => {
+      abortInFlight();
       requestSeqRef.current += 1;
-      const seq = requestSeqRef.current;
       clearFollowUp();
       followUpCountRef.current = 0;
       documentRef.current = item;
@@ -118,69 +168,19 @@ const DocumentTraceDrawer = forwardRef<DocumentTraceDrawerRef, DocumentTraceDraw
         : null;
       setDocument(item);
       setResponse(null);
+      setLoadError(null);
       setExpanded(null);
       setRefreshedAt(Date.now());
-      const kbId = item.kb_id || knowledgeBaseId;
-      if (!item.id || !kbId) return;
-      setRefreshing(true);
-      getDocumentTraceV1(kbId, item.id)
-        .then((next) => {
-          if (seq !== requestSeqRef.current) return;
-          responseRef.current = next;
-          setResponse(next);
-          setRefreshedAt(Date.now());
-          setVisible(true);
-          onOpenChange?.(true);
-          notifyListOnStateChange(next);
-        })
-        .catch(() => {
-          if (seq !== requestSeqRef.current) return;
-          visibleRef.current = false;
-          documentRef.current = null;
-          responseRef.current = null;
-          stateSignatureRef.current = null;
-          setDocument(null);
-          setResponse(null);
-          setVisible(false);
-        })
-        .finally(() => {
-          if (seq !== requestSeqRef.current) return;
-          setRefreshing(false);
-        });
+      setVisible(true);
+      onOpenChange?.(true);
+      void fetchTrace(false, true);
     },
-  }));
+  }), [abortInFlight, clearFollowUp, fetchTrace, onOpenChange]);
 
-  const fetchTrace = useCallback((silent = false, manual = false): Promise<void> => {
-    const current = documentRef.current;
-    if (!current?.id) return Promise.resolve();
-    const kbId = current.kb_id || knowledgeBaseId;
-    if (!kbId) return Promise.resolve();
-    const seq = ++requestSeqRef.current;
-    if (!silent) setRefreshing(true);
-    if (manual) {
-      clearFollowUp();
-      followUpCountRef.current = 0;
-    }
-    return getDocumentTraceV1(kbId, current.id)
-      .then((next) => {
-        if (seq !== requestSeqRef.current) return;
-        const previous = responseRef.current;
-        if (!isNewerTrace(next, previous)) return;
-        responseRef.current = next;
-        setResponse(next);
-        notifyListOnStateChange(next);
-      })
-      .finally(() => {
-        if (seq !== requestSeqRef.current) return;
-        setRefreshedAt(Date.now());
-        if (!silent) setRefreshing(false);
-      });
-  }, [clearFollowUp, knowledgeBaseId, notifyListOnStateChange]);
-
-  useEffect(() => {
-    if (!visible || responseRef.current) return;
-    fetchTrace(false, true);
-  }, [visible, document?.id, fetchTrace]);
+  useEffect(() => () => {
+    abortInFlight();
+    clearFollowUp();
+  }, [abortInFlight, clearFollowUp]);
 
   // Stop polling when the drawer closes or the page is hidden.
   useEffect(() => {
@@ -198,7 +198,7 @@ const DocumentTraceDrawer = forwardRef<DocumentTraceDrawerRef, DocumentTraceDraw
 
   // Poll every 3 seconds from the end of the previous request while the document or postprocess is running.
   useEffect(() => {
-    if (!visible || !trace?.active) return undefined;
+    if (!visible || !trace?.active || loadError === 'unavailable') return undefined;
     let cancelled = false;
     let timer: number | undefined;
     const scheduleNext = () => {
@@ -244,6 +244,7 @@ const DocumentTraceDrawer = forwardRef<DocumentTraceDrawerRef, DocumentTraceDraw
 
   const handleClose = () => {
     visibleRef.current = false;
+    abortInFlight();
     clearFollowUp();
     requestSeqRef.current += 1;
     setVisible(false);
@@ -252,12 +253,15 @@ const DocumentTraceDrawer = forwardRef<DocumentTraceDrawerRef, DocumentTraceDraw
     stateSignatureRef.current = null;
     setDocument(null);
     setResponse(null);
+    setLoadError(null);
     onOpenChange?.(false);
   };
 
-  const handleOpenWikiPage = (pageId: string) => {
-    handleClose();
-    onOpenWikiPage?.(pageId);
+  const handleOpenWikiPage = async (pageId: string) => {
+    const result = await onOpenWikiPage?.(pageId);
+    if (result !== false) {
+      handleClose();
+    }
   };
 
   const handleRetry = () => {
@@ -290,7 +294,42 @@ const DocumentTraceDrawer = forwardRef<DocumentTraceDrawerRef, DocumentTraceDraw
   };
 
   const renderContent = () => {
-    if (!document || !trace) return null;
+    if (!document) return null;
+    if (loadError === 'unavailable') {
+      return (
+        <Flex vertical align="center" gap={12} className="rb:py-12!">
+          <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description={key('unavailable')} />
+        </Flex>
+      );
+    }
+    if (!trace) {
+      if (loadError === 'error') {
+        return (
+          <Flex vertical align="center" gap={12} className="rb:py-12!">
+            <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description={key('error')} />
+            <Button onClick={() => fetchTrace(false, true)} loading={refreshing}>
+              {key('retryLoad')}
+            </Button>
+          </Flex>
+        );
+      }
+      return <Skeleton active paragraph={{ rows: 6 }} />;
+    }
+    if (response && !response.run_id) {
+      return (
+        <Flex vertical align="center" gap={8} className="rb:py-12!">
+          <Empty
+            image={Empty.PRESENTED_IMAGE_SIMPLE}
+            description={(
+              <>
+                <div className="rb:font-medium rb:text-gray-800">{key('missing')}</div>
+                <div className="rb:mt-1 rb:text-[12px] rb:text-gray-500">{key('missingHint')}</div>
+              </>
+            )}
+          />
+        </Flex>
+      );
+    }
     const { issue, stages } = trace;
     const activeStage = stages.find((stage) => stage.status === 'running' || stage.status === 'retry_wait');
     const isWaiting = trace.status === 'pending' || trace.status === 'waiting_dispatch' || trace.status === 'dispatch_unknown';
@@ -333,6 +372,9 @@ const DocumentTraceDrawer = forwardRef<DocumentTraceDrawerRef, DocumentTraceDraw
             gap={6}
             className="rb:ml-auto! rb:shrink-0 rb:text-[12px] rb:text-gray-600 rb:tabular-nums rb:max-sm:w-full"
           >
+            {loadError === 'stale' && (
+              <span className="rb:text-[#935310]">{key('stale')}</span>
+            )}
             <span>
               {trace.active ? key('refreshAuto') : key('refreshRecent')}{' '}
               {formatDateTime(refreshedAt, 'HH:mm:ss')}

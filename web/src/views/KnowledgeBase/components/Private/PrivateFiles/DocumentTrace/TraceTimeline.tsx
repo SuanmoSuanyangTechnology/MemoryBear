@@ -189,6 +189,7 @@ const TraceTimeline = ({
     rowClassName?: string;
     status: TraceRowStatus;
     name: string;
+    attemptCount?: number;
     startAtMs?: number;
     endAtMs?: number;
     durationMs?: number;
@@ -204,6 +205,11 @@ const TraceTimeline = ({
           <span className="rb:w-2.5 rb:shrink-0" aria-hidden="true" />
           <span className={DOT_CLASS} data-status={options.status} />
           <span className="rb:whitespace-nowrap">{options.name}</span>
+          {options.attemptCount && options.attemptCount > 1 && (
+            <span className="rb:shrink-0 rb:text-[11px] rb:text-gray-500">
+              {key('attempt', { count: options.attemptCount })}
+            </span>
+          )}
           <span className={DURATION_CLASS}>{formatTraceDuration(options.durationMs)}</span>
         </Flex>
         <Flex align="center" component="span" className={TRACK_CLASS}>
@@ -228,7 +234,10 @@ const TraceTimeline = ({
 
   const renderOutputRow = (group: TraceOutputGroup, item?: TraceOutputItem, withDivider = false) => {
     const status = item?.status ?? group.status;
-    const title = item?.title ?? key(`outputs.${group.nameKey}`);
+    const isWikiMap = Boolean(item?.isWikiMap);
+    const title = isWikiMap
+      ? key('outputs.wikiMap')
+      : (item?.title ?? key(`outputs.${group.nameKey}`));
     const startAtMs = item?.startAtMs ?? group.startAtMs;
     const endAtMs = item?.endAtMs ?? group.endAtMs;
     const durationMs = item?.durationMs ?? group.durationMs;
@@ -236,10 +245,12 @@ const TraceTimeline = ({
     const durationText = formatTraceDuration(durationMs);
     const emptyLabel = statusText(status);
     const tagClass = WIKI_TAG_CLASS;
+    const tagText = isWikiMap ? key('outputs.wikiMapTag') : key(`outputs.${group.tagKey}Tag`);
     const rowKey = item?.id ?? group.id;
     const hasBar = Boolean(style);
-    const titleTooltip = `${title} · ${emptyLabel} · ${durationText}`;
-    const wikiPageId = group.id === 'wiki' && item?.status === 'completed' ? item.pageId : undefined;
+    const hint = item?.tooltipHintKey ? key(item.tooltipHintKey) : undefined;
+    const titleTooltip = [title, emptyLabel, durationText, hint].filter(Boolean).join(' · ');
+    const wikiPageId = !isWikiMap && group.id === 'wiki' && item?.status === 'completed' ? item.pageId : undefined;
     const canOpenWiki = Boolean(wikiPageId && onOpenWikiPage);
     return (
       <div
@@ -249,7 +260,7 @@ const TraceTimeline = ({
         <div className={SUBROW_CLASS} data-group={group.id}>
           <Flex align="center" component="span" className={SUBROW_STAGE_CLASS}>
             <span className={SUB_DOT_CLASS} data-status={status} />
-            <span className={tagClass}>{key(`outputs.${group.tagKey}Tag`)}</span>
+            <span className={tagClass}>{tagText}</span>
             {canOpenWiki ? (
               <button
                 type="button"
@@ -401,6 +412,7 @@ const TraceTimeline = ({
             key: stage.id,
             status: stage.status,
             name,
+            attemptCount: stage.attemptCount,
             startAtMs: stage.startAtMs,
             endAtMs: stage.endAtMs,
             durationMs: stage.durationMs,

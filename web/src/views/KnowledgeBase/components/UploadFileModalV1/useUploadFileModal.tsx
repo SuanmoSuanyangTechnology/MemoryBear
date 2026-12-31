@@ -71,7 +71,7 @@ const UPLOAD_CONCURRENCY = 4;
 const UPLOAD_LIST_REFRESH_DELAY = 800;
 
 /** Manages the upload modal's file list, form validation targeting, and modal state for the presentation components to consume. */
-const useUploadFileModal = ({ refresh }: UploadFileModalV1Props) => {
+const useUploadFileModal = ({ refresh, onRechunk }: UploadFileModalV1Props) => {
   const { t } = useTranslation();
   const { message: messageApi, notification: notificationApi } = App.useApp();
   const { token } = theme.useToken();
@@ -450,13 +450,7 @@ const useUploadFileModal = ({ refresh }: UploadFileModalV1Props) => {
             })
             .then(() => rechunkDocumentV1(documentId))
             .then((result) => {
-              if (hasDispatchIssue(result.processing)) {
-                messageApi.warning(t('knowledgeBase.uploadModal.dispatchIssue'));
-              } else if (result.processing.status === 'already_processing') {
-                messageApi.info(t('knowledgeBase.processing'));
-              } else {
-                messageApi.success(t('knowledgeBase.uploadModal.rechunkSuccess'));
-              }
+              onRechunk?.(documentId, result.processing);
             });
         }
 
@@ -517,9 +511,8 @@ const useUploadFileModal = ({ refresh }: UploadFileModalV1Props) => {
           });
       })
       .then(() => {
-        // Uploads already refresh per-file in finishUploadTask; only rechunking still needs a one-time refresh here.
         if (isRechunkMode) {
-          refresh?.();
+          if (!onRechunk) refresh?.();
           handleClose();
         }
       })

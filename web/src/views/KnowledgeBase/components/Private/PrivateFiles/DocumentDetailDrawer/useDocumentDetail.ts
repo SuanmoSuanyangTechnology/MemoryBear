@@ -11,10 +11,11 @@ interface UseDocumentDetailParams {
   knowledgeBaseId: string;
   enabled: boolean;
   keywords?: string;
+  processing?: V1DocumentsItem['processing_state'];
 }
 
 /** Loads document detail, preview URL and paginated v1 chunks for the detail drawer. */
-const useDocumentDetail = ({ documentId, knowledgeBaseId, enabled, keywords }: UseDocumentDetailParams) => {
+const useDocumentDetail = ({ documentId, knowledgeBaseId, enabled, keywords, processing }: UseDocumentDetailParams) => {
   const { current: requests } = useRef({ detail: 0, chunks: 0 });
   const [detail, setDetail] = useState<V1DocumentsItem | null>(null);
   const fileUrl = enabled && detail?.id === documentId && detail?.file_id
@@ -54,7 +55,7 @@ const useDocumentDetail = ({ documentId, knowledgeBaseId, enabled, keywords }: U
   }, [loadDetail, requests]);
 
   useEffect(() => {
-    if (!enabled || !detail || detail.id !== documentId) return undefined;
+    if (processing || !enabled || !detail || detail.id !== documentId) return undefined;
     const stillParsing = isDocumentParsing(detail);
     const postprocessActive = isPostprocessActive(detail);
     // Media documents keep polling through the legacy progress lifecycle even without processing_state.
@@ -67,7 +68,14 @@ const useDocumentDetail = ({ documentId, knowledgeBaseId, enabled, keywords }: U
     if (!stillParsing && !postprocessActive && !legacyMediaParsing) return undefined;
     const timer = window.setTimeout(() => loadDetail(true), 4000);
     return () => window.clearTimeout(timer);
-  }, [enabled, detail, documentId, loadDetail]);
+  }, [enabled, detail, documentId, loadDetail, processing]);
+
+  const lastStatus = useRef<string>();
+  useEffect(() => {
+    const status = enabled ? processing?.document_status : undefined;
+    if (status === 'completed' && lastStatus.current && lastStatus.current !== status) loadDetail(true);
+    lastStatus.current = status;
+  }, [enabled, processing?.document_status, loadDetail]);
 
   const loadChunks = useCallback((pageNum: number, append: boolean) => {
     if (!enabled || !documentId || detail?.id !== documentId) return;

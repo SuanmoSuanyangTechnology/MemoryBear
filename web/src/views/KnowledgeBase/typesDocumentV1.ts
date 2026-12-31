@@ -405,7 +405,7 @@ export const isDocumentParsing = (
   if (state?.document_status) {
     return state.document_status === 'pending' || state.document_status === 'processing' || state.document_status === 'finalizing';
   }
-  if (typeof doc.progress !== 'number') return false;
+  if (doc.run === 2 || typeof doc.progress !== 'number') return false;
   if (doc.progress < 0 || doc.progress >= 1) return false;
   return doc.run === 1 || doc.progress > 0;
 };
