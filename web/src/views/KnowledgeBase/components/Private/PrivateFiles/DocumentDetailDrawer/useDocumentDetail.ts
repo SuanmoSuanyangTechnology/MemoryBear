@@ -1,7 +1,9 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { getDocumentChunkListV1 } from '@/api/knowledgeBaseV1';
 import { getDocumentDetailV1 } from '@/api/knowledgeBaseDocument';
+import { isDocumentParsing } from '@/views/KnowledgeBase/typesDocumentV1';
 import { mediaGroup } from '../../../../modelOptions';
+import { isPostprocessActive } from '../documentStatus';
 import type { V1ChunkItem, V1DocumentsItem } from '@/views/KnowledgeBase/typesDocumentV1';
 
 interface UseDocumentDetailParams {
@@ -52,15 +54,27 @@ const useDocumentDetail = ({ documentId, knowledgeBaseId, enabled, keywords }: U
   }, [loadDetail, requests]);
 
   useEffect(() => {
-    if (!enabled || detail?.id !== documentId || !detail || !mediaGroup(detail.file_name)
-      || detail.run === 2 || detail.progress < 0 || detail.progress === 1) return;
+    if (!enabled || !detail || detail.id !== documentId) return undefined;
+    const stillParsing = isDocumentParsing(detail);
+    const postprocessActive = isPostprocessActive(detail);
+    // Media documents keep polling through the legacy progress lifecycle even without processing_state.
+    const legacyMediaParsing = mediaGroup(detail.file_name)
+      && !detail.processing_state
+      && detail.run !== 2
+      && typeof detail.progress === 'number'
+      && detail.progress >= 0
+      && detail.progress < 1;
+    if (!stillParsing && !postprocessActive && !legacyMediaParsing) return undefined;
     const timer = window.setTimeout(() => loadDetail(true), 4000);
     return () => window.clearTimeout(timer);
   }, [enabled, detail, documentId, loadDetail]);
 
   const loadChunks = useCallback((pageNum: number, append: boolean) => {
     if (!enabled || !documentId || detail?.id !== documentId) return;
-    if (!mediaGroup(detail.file_name) && detail.progress !== 1) return;
+    const ready = detail.processing_state
+      ? detail.processing_state.document_status === 'completed'
+      : detail.progress === 1;
+    if (!mediaGroup(detail.file_name) && !ready) return;
     const request = ++requests.chunks;
     setChunkLoading(true);
     getDocumentChunkListV1(knowledgeBaseId, documentId, {

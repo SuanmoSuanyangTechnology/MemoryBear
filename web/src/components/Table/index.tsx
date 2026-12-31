@@ -70,6 +70,8 @@ export interface TableRef {
   loadData: () => void;
   /** Fetch data with specific pagination */
   getList: (pageData: TablePaginationConfig) => void;
+  /** Merge partial rows (matched by rowKey) into the current data without paging */
+  updateRows: (items: any[]) => void;
 }
 
 /** Filter out empty or invalid parameters from API request */
@@ -243,10 +245,26 @@ const RbTable = forwardRef(<T = Record<string, unknown>, Q = Record<string, unkn
   }) : false;
 
 
+  /** Merge partial rows returned by polling into the current page data. */
+  const updateRows = useCallback((items: any[]) => {
+    if (!Array.isArray(items) || items.length === 0) return;
+    const getKey = typeof rowKey === 'function'
+      ? (row: T) => String((rowKey as (record: T) => string)(row))
+      : (row: T) => String((row as Record<string, unknown>)[rowKey as string]);
+    const incoming = new Map(items.map((item) => [
+      typeof rowKey === 'function'
+        ? String((rowKey as (record: any) => string)(item))
+        : String((item as Record<string, unknown>)[rowKey as string]),
+      item as T,
+    ]));
+    setData((previous) => previous.map((row) => incoming.get(getKey(row)) ?? row));
+  }, [rowKey]);
+
   /** Expose loadData and getList methods to parent component via ref */
   useImperativeHandle(ref, () => ({
     loadData,
     getList,
+    updateRows,
     total: total,
   }));
 

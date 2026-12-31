@@ -1,10 +1,11 @@
 import { forwardRef, useCallback, useImperativeHandle, useRef, useState } from 'react';
-import { Button, Flex, Spin, Switch } from 'antd';
+import { App, Button, Flex, Spin, Switch } from 'antd';
 import { DownloadOutlined } from '@ant-design/icons';
 import { useTranslation } from 'react-i18next';
 import { usePermission } from '@/hooks/usePermission';
 
-import { downloadFile, updateDocument } from '@/api/knowledgeBase';
+import { downloadFile } from '@/api/knowledgeBase';
+import { patchDocumentStatusV1 } from '@/api/knowledgeBaseDocument';
 import { createDocumentChunkV1, updateDocumentChunkV1 } from '@/api/knowledgeBaseV1';
 import DocumentPreview from '@/components/DocumentPreview';
 import RbDrawer from '@/components/RbDrawer';
@@ -32,11 +33,13 @@ const DocumentDetailDrawer = forwardRef<DocumentDetailDrawerRef, DocumentDetailD
   onStatusChange,
 }, ref) => {
   const { t } = useTranslation();
+  const { message: messageApi } = App.useApp();
   const { hasAction } = usePermission();
   const canUpdateChunk = hasAction('business.knowledge:chunk_update');
   const canDownload = hasAction('business.knowledge:download');
   const canSaveConfig = hasAction('business.knowledge:save_config');
   const [visible, setVisible] = useState(false);
+  const [statusLoading, setStatusLoading] = useState(false);
   const [activeDocument, setActiveDocument] = useState<V1DocumentsItem | null>(null);
   const [folderPath, setFolderPath] = useState<BreadcrumbItem[]>([]);
   const [keywords, setKeywords] = useState<string | undefined>(undefined);
@@ -71,13 +74,22 @@ const DocumentDetailDrawer = forwardRef<DocumentDetailDrawerRef, DocumentDetailD
   const isQa = isQaDocument(currentDocument);
 
   const handleStatusChange = useCallback((checked: boolean) => {
-    if (!documentId || !canSaveConfig) return;
-    updateDocument(documentId, { status: checked ? 1 : 0 })
+    if (!documentId || !canSaveConfig || statusLoading) return;
+    setStatusLoading(true);
+    patchDocumentStatusV1(documentId, checked ? 1 : 0)
       .then((res) => {
-        setDetail(res as unknown as V1DocumentsItem)
+        // PATCH status response has no processing_state; keep the current processing state.
+        setDetail((previous) => (previous
+          ? { ...previous, ...res, processing_state: previous.processing_state }
+          : res));
+        messageApi.success(t(checked ? 'knowledgeBase.documentStatus.enableSuccess' : 'knowledgeBase.documentStatus.disableSuccess'));
         onStatusChange?.();
       })
-  }, [documentId, setDetail, onStatusChange]);
+      .catch(() => {
+        messageApi.error(t('knowledgeBase.documentStatus.updateFailed'));
+      })
+      .finally(() => setStatusLoading(false));
+  }, [canSaveConfig, documentId, messageApi, onStatusChange, setDetail, statusLoading, t]);
 
   // Download original file: always return the original file (original=true).
   const handleDownload = () => {
@@ -163,6 +175,7 @@ const DocumentDetailDrawer = forwardRef<DocumentDetailDrawerRef, DocumentDetailD
                   checkedChildren={t('common.enable')}
                   unCheckedChildren={t('common.disable')}
                   checked={currentDocument.status === 1}
+                  loading={statusLoading}
                   onChange={handleStatusChange}
                 />
               )}

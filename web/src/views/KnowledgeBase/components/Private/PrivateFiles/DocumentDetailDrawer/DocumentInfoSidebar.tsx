@@ -9,6 +9,7 @@ import { formatDateTime, formatFileSize } from '@/utils/format';
 import type { BreadcrumbItem } from '@/hooks/useBreadcrumbManager';
 import type { V1ChunkItem, V1DocumentsItem } from '@/views/KnowledgeBase/typesDocumentV1';
 import { isDocumentParsing, isQaDocument } from '@/views/KnowledgeBase/typesDocumentV1';
+import { getDocumentStatusDisplay, getDocumentStatusDotClass } from '../documentStatus';
 import DocumentChunkList from '../../../DocumentChunkList';
 import DocumentMetadata from '../../../DocumentMetadata';
 import InfoPanel, { type InfoItem } from '../../../InfoPanel';
@@ -76,16 +77,8 @@ const DocumentInfoSidebar = ({
     : t('knowledgeBase.allFiles');
 
   const statusInfo = useMemo(() => {
-    if (detail.run === 0 && typeof detail.progress === 'number' && detail.progress < 0) {
-      return { text: t('knowledgeBase.failed'), dotClass: 'rb:bg-[#FF5D34]' };
-    }
-    if (detail.progress === 1) {
-      return { text: t('knowledgeBase.completed'), dotClass: 'rb:bg-[#369F21]' };
-    }
-    if (detail.progress === 0) {
-      return { text: t('knowledgeBase.pending'), dotClass: 'rb:bg-[#FF8A4C]' };
-    }
-    return { text: t('knowledgeBase.processing'), dotClass: 'rb:bg-[#155EEF]' };
+    const display = getDocumentStatusDisplay(detail, t);
+    return { text: display.text, dotClass: getDocumentStatusDotClass(display) };
   }, [detail, t]);
 
   const infoItems = useMemo<InfoItem[]>(() => [
