@@ -39,6 +39,8 @@
       "sampling_unsupported": "The model does not support the current {field} setting. Adjust or omit this parameter.",
       "unavailable": "The upstream model has been retired or is unavailable. Choose another model.",
       "pricing_group": "The current pricing group does not support this model. Choose another model or contact an administrator.",
+      "low_balance": "Insufficient model credits. Please contact your administrator to top up.",
+      "admission_unavailable": "Model credit verification is temporarily unavailable. Please try again later.",
       "quota_tenant": "Tenant balance is insufficient, please top up and retry",
       "quota_project": "Project budget is insufficient, please raise the project budget and retry",
       "quota_api_key": "This API key has run out of quota, please use another key or contact the administrator",

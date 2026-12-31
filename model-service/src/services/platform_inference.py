@@ -178,6 +178,29 @@ def _unavailable(message: str) -> InvokeFailure:
     return InvokeFailure(code=BizCode.SERVICE_UNAVAILABLE, message=message, retryable=False)
 
 
+def _admission_unavailable() -> InvokeFailure:
+    return InvokeFailure(
+        code=BizCode.SERVICE_UNAVAILABLE,
+        message="平台准入暂不可用",
+        msg=translate("errors.invoke.admission_unavailable", get_current_locale()),
+        retryable=False,
+    )
+
+
+def _unsettled_limit_error(admission: Admission | None = None) -> InvokeFailure:
+    msg = None
+    if (
+        admission is not None
+        and admission.balance is not None
+        and admission.balance < 1
+        and admission.unsettled_limit < usage.MAX_UNSETTLED
+    ):
+        msg = translate("errors.invoke.low_balance", get_current_locale())
+    return InvokeFailure(
+        code=BizCode.RATE_LIMITED, message="租户未结算调用已达上限", msg=msg, retryable=False
+    )
+
+
 def _catalog_price(
     db: Session, model_id: str, name: str, capability: str, at: datetime, unit: str
 ) -> PriceVersion:
@@ -559,21 +582,26 @@ class PlatformInference:
             logger.warning("platform admission failed error=%s", type(exc).__name__)
             decision = None
         if not isinstance(decision, Admission):
-            raise _unavailable("平台准入暂不可用")
+            raise _admission_unavailable()
         if decision.allowed is False and decision.reason == "quota_exceeded":
-            raise InvokeFailure(code=BizCode.QUOTA_EXCEEDED, message="额度不足", retryable=False)
+            raise InvokeFailure(
+                code=BizCode.QUOTA_EXCEEDED,
+                message="额度不足",
+                msg=translate("errors.invoke.low_balance", get_current_locale()),
+                retryable=False,
+            )
         if decision.allowed is False and decision.reason == "unsettled_limit":
-            raise InvokeFailure(code=BizCode.RATE_LIMITED, message="租户未结算调用已达上限", retryable=False)
+            raise _unsettled_limit_error(decision)
         if decision.allowed is False and decision.reason == "restricted":
             raise InvokeFailure(code=BizCode.FORBIDDEN, message="账户受限", retryable=False)
         if decision.allowed is not True or decision.reason is not None:
-            raise _unavailable("平台准入暂不可用")
+            raise _admission_unavailable()
         if decision.expires_at is not None and (
             not isinstance(decision.expires_at, datetime)
             or decision.expires_at.tzinfo is None
             or decision.expires_at <= datetime.now(UTC)
         ):
-            raise _unavailable("平台准入暂不可用")
+            raise _admission_unavailable()
         return decision
 
     async def _price(
@@ -1015,7 +1043,7 @@ class PlatformInference:
             try:
                 count = await usage.reserve(call.db, binding, attempt, capability=capability)
             except usage.AdmissionLimit as exc:
-                raise InvokeFailure(code=BizCode.RATE_LIMITED, message="租户未结算调用已达上限", retryable=False) from exc
+                raise _unsettled_limit_error() from exc
             if not count:
                 raise _unavailable("平台用量预写失败")
             dispatched = False
@@ -1032,9 +1060,9 @@ class PlatformInference:
                 )
                 version = admission.cutover_version
                 if admission.ledger_mode != 'local' or type(version) is not int or version < 1:
-                    raise _unavailable("平台准入暂不可用")
+                    raise _admission_unavailable()
                 if count > admission.unsettled_limit:
-                    raise InvokeFailure(code=BizCode.RATE_LIMITED, message="租户未结算调用已达上限", retryable=False)
+                    raise _unsettled_limit_error(admission)
                 if not await usage.authorize_dispatch(call.db, attempt, version, binding):
                     raise _unavailable("平台用量状态未确认")
                 now = datetime.now(UTC)
