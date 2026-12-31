@@ -6,6 +6,7 @@ import logging
 import time
 from collections.abc import Callable, Sequence
 from concurrent.futures import as_completed
+from contextvars import copy_context
 from dataclasses import dataclass
 
 from ....application.runtime import get_worker_runtime
@@ -87,7 +88,7 @@ def enhance_complete_image_chunks_with_vision(
         submitted_at = time.monotonic()
         try:
             future = executor.submit(
-                vision_llm_chunk,
+                copy_context().run, vision_llm_chunk,
                 representative.image,
                 vision_model,
                 prompt,

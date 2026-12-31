@@ -19,9 +19,9 @@ from ...services.document import ParseDocumentSnapshot
 from ...services.knowledge_file_storage import KnowledgeFileStorage
 from ...services.upload_deduplication import save_new_upload_result
 from ..dependencies import Principal, get_principal, get_runtime, get_source
-from ..permission_dependencies import require_knowledge_action
 from ..error_handlers import render_error, request_locale
 from ..knowledge_capacity import check_workspace_capacity
+from ..permission_dependencies import require_knowledge_action
 from ..schemas.common import SuccessEnvelope, success
 from ..schemas.document_v1 import UploadAndParseData
 from .knowledge_v1 import check_query
@@ -160,6 +160,7 @@ async def upload_and_parse(
         plan.file_key,
         plan.file_name,
         kb_id if plan.configuration.doc_type == "qa" else None,
+        operation="upload",
     )
     return success(
         {

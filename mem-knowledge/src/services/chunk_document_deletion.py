@@ -15,6 +15,7 @@ from sqlalchemy.orm import Session
 from ..application.runtime import ProcessRuntime
 from ..errors import KnowledgeError
 from ..models.owned import Chunk, ChunkCleanup, ChunkIndexBuild, Document, Knowledge
+from ..processing import state as processing
 from ..rag.knowledge_graph import GraphPipeline, is_graph_enabled, resolve_graph_pipeline
 from ..rag.vdb.snapshot import require_complete
 from ..rag.vdb.vector_store import collection_name_for_knowledge
@@ -58,6 +59,8 @@ def request_deletions(
     failures = dict.fromkeys(set(document_ids).difference(live), "KB_DOCUMENT_UNAVAILABLE")
 
     def register(ids: list[uuid.UUID]) -> None:
+        # 与撤下文档和清理登记共用保存点，失败拆批时一起回滚。
+        processing.supersede(db, ids, deleting=True)
         db.execute(
             update(Document).where(Document.kb_id == kb_id, Document.id.in_(ids))
             .values(**_withdrawal_values())
@@ -77,6 +80,7 @@ def request_deletion(db: Session, kb_id: uuid.UUID, doc_id: uuid.UUID) -> None:
     if document is None:
         return
     if document.chunks_delete_requested_at is None:
+        processing.cancel(db, document, deleting=True)
         for name, value in _withdrawal_values().items():
             setattr(document, name, value)
     job = db.get(ChunkCleanup, doc_id, with_for_update=True)

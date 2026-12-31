@@ -12,6 +12,8 @@ from .knowledge_graph.config import (
 )
 from .wiki.config import merge_wiki_config
 
+DEFAULT_CHUNK_TOKEN_NUM = 512
+
 
 def _default_graph_config() -> dict[str, Any]:
     return {
@@ -59,7 +61,7 @@ def build_default_knowledge_parser_config() -> dict[str, Any]:
         "feishu_folder_token": "Folder Token",
         "sync_cron": "30 7 * * 1-5",
         "layout_recognize": "plain",
-        "chunk_token_num": 128,
+        "chunk_token_num": DEFAULT_CHUNK_TOKEN_NUM,
         "delimiter": "\n",
         "auto_keywords": 0,
         "auto_questions": 0,
@@ -75,7 +77,7 @@ def build_default_knowledge_parser_config() -> dict[str, Any]:
 def build_default_document_parser_config() -> dict[str, Any]:
     return {
         "layout_recognize": "plain",
-        "chunk_token_num": 130,
+        "chunk_token_num": DEFAULT_CHUNK_TOKEN_NUM,
         "delimiter": "\n",
         "auto_keywords": 0,
         "auto_questions": 0,

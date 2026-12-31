@@ -68,8 +68,12 @@ class ChunkPipeline(ABC):
         self.postprocessor = ChunkPostProcessor()
 
     def run(self, ctx: ChunkContext) -> list | tuple[list[dict], list[dict], dict[int, int]]:
+        # 在派生子文档前取走根文档的阶段回调，子文档不得提前结束解析。
+        parsed = ctx.kwargs.pop("on_source_parsed", None)
         embed_res = self.embed_preprocessor.collect(ctx, self.run_child)
         parse_result = self.parse(ctx)
+        if parsed is not None:
+            parsed()
 
         if parse_result.direct_result is not None:
             finalized = self.finalize_result(

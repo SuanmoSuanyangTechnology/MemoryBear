@@ -9,6 +9,8 @@ from pathlib import Path
 
 EXPECTED_OWNED_TABLES = {
     "chunks",
+    "document_processing_runs",
+    "document_processing_stages",
     "qa_settings",
     "qa_entries",
     "qa_jobs",
@@ -68,6 +70,8 @@ OWNED_MODEL_NAMES = {
     "Knowledge",
     "File",
     "Document",
+    "DocumentProcessingRun",
+    "DocumentProcessingStage",
     "KnowledgeShare",
     "KnowledgeMetadata",
     "KnowledgeMetadataBinding",

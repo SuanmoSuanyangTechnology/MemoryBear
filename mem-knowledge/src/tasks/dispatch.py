@@ -15,6 +15,7 @@ from observability_core.trace import get_trace_id
 
 from ..application.bootstrap import get_settings
 from ..errors import KnowledgeError
+from ..processing.telemetry import Parent, finish
 from .celery_app import PUBLISHABLE_KNOWLEDGE_TASK_ROUTES, celery_app
 from .observability import current_parent_task_id
 
@@ -58,6 +59,8 @@ class TaskDispatcher:
         task_id: str | None = None,
         headers: Mapping[str, Any] | None = None,
         connect_before_publish: bool = False,
+        reserved_batch: bool = False,
+        operation: str | None = None,
         countdown: int | None = None,
         soft_time_limit: int | None = None,
     ) -> str:
@@ -70,6 +73,8 @@ class TaskDispatcher:
             task_id=task_id,
             headers=dict(headers) if headers is not None else None,
             connect_before_publish=connect_before_publish,
+            reserved_batch=reserved_batch,
+            operation=operation,
             countdown=countdown,
             soft_time_limit=soft_time_limit,
         )
@@ -84,6 +89,8 @@ class TaskDispatcher:
         task_id: str | None = None,
         headers: Mapping[str, Any] | None = None,
         connect_before_publish: bool = False,
+        reserved_batch: bool = False,
+        operation: str | None = None,
         countdown: int | None = None,
         soft_time_limit: int | None = None,
     ) -> str:
@@ -100,12 +107,13 @@ class TaskDispatcher:
                 "KB_TASK_QUEUE_CONFIG_INVALID",
                 f"Invalid queue for knowledge task: {name}",
             )
-        registered = None
+        registered = run = None
+        root = parent = None
         if self._runtime is not None and name in {
             "app.core.rag.tasks.parse_document",
             "app.core.rag.tasks.import_qa_chunks",
         }:
-            from ..services.chunk_batches import batch_identity, register_batch
+            from ..services.chunk_batches import BatchInProgress, batch_identity, register_batch
 
             document_id = (kwargs or {}).get("document_id")
             if document_id is None and args and len(args) > 1:
@@ -119,17 +127,44 @@ class TaskDispatcher:
                     doc_id = uuid.UUID(str(document_id))
                     batch = batch_identity("qa" if qa else "parse", task_id)
                     existing = append and (kwargs or {}).get("file_key") is None
-                    source = register_batch(
+                    if not existing:
+                        root = self._runtime.document_telemetry.begin(
+                            "document.register",
+                            inputs={
+                                "操作": operation,
+                                "文件类型": args[2] if args and len(args) > 2 else "",
+                            },
+                        )
+                        if root:
+                            parent = Parent(root.trace_id, root.id)
+                    run, source = register_batch(
                         self._runtime, doc_id, batch, mode, existing_document=existing,
+                        reserved=reserved_batch, publishing=True,
+                        trace=(parent.trace_id, parent.span_id) if parent else None,
                         rechunk_scope=self._rechunk_scope,
                     )
                     if source is not None:
                         file_key, file_name = source
                         args = [file_key, doc_id, file_name]
                     registered = (doc_id, batch, existing)
-                except KnowledgeError:
+                    if root and run:
+                        root.correlate(run.run_id, task_id)
+                        root.record(inputs={"轮次": run.run_seq})
+                        logger.info(
+                            "文档追踪关联 run_id=%s task_id=%s trace_id=%s run_ref=%s",
+                            run.run_id, task_id, root.trace_id, root.metadata["run_ref"],
+                        )
+                except BatchInProgress as exc:
+                    finish(root, result="unknown" if exc.uncertain else "coalesced")
+                    raise
+                except KnowledgeError as exc:
+                    if reserved_batch and exc.diagnostic == "reparse superseded":
+                        finish(root, result="superseded")
+                    else:
+                        finish(root, failed=True, code=exc.code)
                     raise
                 except Exception as exc:
+                    finish(root, failed=True, code="KB_TASK_DISPATCH_FAILED", exc=exc)
                     if self._classify_preparation_errors:
                         raise TaskNotPublishedError() from exc
                     raise
@@ -142,6 +177,7 @@ class TaskDispatcher:
                     key: value
                     for key, value in {
                         **(headers or {}),
+                        **({"traceparent": parent.header} if parent else {}),
                         "kb_published_at_ms": int(time.time() * 1000),
                         "kb_trace_id": get_trace_id() or None,
                         "kb_parent_task_id": current_parent_task_id(),
@@ -168,12 +204,16 @@ class TaskDispatcher:
                 if not getattr(result, "id", None):
                     raise KnowledgeError.from_code("KB_TASK_DISPATCH_CONFIG_INVALID")
         except Exception as exc:
+            unpublished = isinstance(exc, TaskNotPublishedError)
+            finish(
+                root, result="failure" if unpublished else "unknown", exc=exc,
+                code="KB_TASK_DISPATCH_FAILED" if unpublished else "KB_TASK_DISPATCH_UNKNOWN",
+            )
             if registered is not None:
                 from ..services.chunk_batches import dispatch_failed
 
                 doc_id, batch, existing = registered
                 try:
-                    unpublished = isinstance(exc, TaskNotPublishedError)
                     dispatch_failed(
                         self._runtime, doc_id, batch, unpublished=unpublished,
                         restore_ready=existing,
@@ -190,6 +230,16 @@ class TaskDispatcher:
                 f"Failed to dispatch knowledge task: {name}",
                 http_status_override=503 if isinstance(exc, OperationalError) else 500,
             ) from exc
+        if run is not None:
+            from ..processing.state import confirm_dispatch
+
+            try:
+                with self._runtime.database.sync_session() as db, db.begin():
+                    confirm_dispatch(db, run.run_id)
+            except Exception as exc:
+                # Broker 已确认。不能因状态补写故障清除占用或再发一次消息。
+                logger.warning("派发确认未写入 run_id=%s cause=%s", run.run_id, type(exc).__name__)
+        finish(root, result="submitted")
         return str(result.id)
 
     async def revoke(self, task_id: str) -> bool:

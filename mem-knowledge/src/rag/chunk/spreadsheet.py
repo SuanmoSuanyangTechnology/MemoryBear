@@ -1,9 +1,11 @@
 """Excel 文件按实际格式选择读取器，解析、预览和问答导入共用。"""
 
+import csv
 import logging
+import re
 from collections.abc import Iterator, Sequence
 from contextlib import closing
-from io import BytesIO
+from io import BytesIO, StringIO
 from typing import Any
 from zipfile import ZipFile, is_zipfile
 
@@ -16,6 +18,38 @@ LOGGER = logging.getLogger(__name__)
 _FILL_TYPE_ERROR = "expected <class 'openpyxl.styles.fills.Fill'>"
 _STYLES_PATH = "xl/styles.xml"
 _SPREADSHEET_NS = "http://schemas.openxmlformats.org/spreadsheetml/2006/main"
+
+
+# 仅在标准库触发单字段长度限制时读取该条记录。允许引号内换行及双引号转义。
+_CSV_FIELD = re.compile(r'(?:"((?:[^"]++|"")*)"|([^,\r\n]*))(,|\r\n?|\n|\Z)')
+
+
+def iter_document_csv_rows(text: str) -> Iterator[list[str]]:
+    """只为文档解析处理超长字段，不改变进程共享的 csv.field_size_limit。"""
+    stream = StringIO(text, newline="")
+    reader = csv.reader(stream)
+    while True:
+        start = stream.tell()
+        try:
+            row = next(reader)
+        except StopIteration:
+            return
+        except csv.Error as exc:
+            if "field larger than field limit" not in str(exc):
+                raise
+            row = []
+            while True:
+                match = _CSV_FIELD.match(text, start)
+                if match is None:
+                    raise
+                quoted, plain, separator = match.groups()
+                row.append(plain if quoted is None else quoted.replace('""', '"'))
+                start = match.end()
+                if separator != ",":
+                    break
+            stream.seek(start)
+            reader = csv.reader(stream)
+        yield row
 
 
 def is_legacy_xls(binary: bytes) -> bool:

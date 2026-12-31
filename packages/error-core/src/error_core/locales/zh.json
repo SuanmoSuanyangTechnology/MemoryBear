@@ -169,6 +169,8 @@
     "KB_FILE_CONTENT_NOT_READY": "文件尚未上传完成或缺少文件内容，请重新上传后再试。",
     "KB_PREVIEW_FILE_TYPE_UNSUPPORTED": "当前文件类型不支持预览。",
     "KB_CHUNK_BATCH_LIMIT": "提交的分块数量超过上限，请减少后重试。",
+    "KB_CHUNK_CHAR_LIMIT": "当前分块超过文档的字符上限，请缩短后保存。",
+    "KB_BATCH_CHUNK_CHAR_LIMIT": "批量提交中有分块超过文档的字符上限，请缩短后重新提交。",
     "KB_CHUNK_TOKEN_LIMIT": "当前分块的 token 数超过文档上限，请缩短后保存。",
     "KB_BATCH_CHUNK_TOKEN_LIMIT": "批量提交中有分块的 token 数超过文档上限，请缩短后重新提交。",
     "KB_CHUNK_MODEL_INPUT_RANGE": "分块长度不符合向量模型的输入范围要求，请调整分块内容后重试。",

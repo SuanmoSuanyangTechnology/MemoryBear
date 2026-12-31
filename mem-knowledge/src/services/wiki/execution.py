@@ -3,6 +3,8 @@
 import logging
 import time
 
+from ...processing.links import wiki_observation
+from ...processing.telemetry import note
 from ...rag.wiki.config import (
     MAP_TASK,
     REDUCE_TASK,
@@ -141,9 +143,11 @@ def extract_document(
     runtime, snapshot, raw, ensure_owned, request_slots=None, *, check_deadline=None,
 ):
     segments, catalog, _ = segment_sources(raw, runtime.settings, snapshot)
+    note(inputs={"参与分块数": len(segments)})
     input_hash = fingerprint({"title": snapshot["title"], "sources": raw})
     ensure_owned()
     if snapshot.get("reuse_candidate") and snapshot["input_hash"] == input_hash:
+        note(result="reused")
         return {"reuse": True, "snapshot": snapshot, "input_hash": input_hash}
     model = make_model(runtime, snapshot) if segments else None
     if model is not None:
@@ -156,6 +160,8 @@ def extract_document(
         topics = plan["topics"] if fixed else extract_candidates(model, snapshot, segments)
         ensure_owned()
         draft = prepare_document(model, snapshot, topics, segments, catalog, fixed_plan=bool(fixed))
+    note(result="generated" if draft else "skipped",
+         outputs={"主题数": len(draft["topics"]) if draft else 0})
     return {
         "snapshot": snapshot,
         "input_hash": input_hash,
@@ -212,6 +218,11 @@ def finish_map(session, delivery, work):
 
 
 def execute_map(runtime, delivery, *, ensure_owned):
+    with wiki_observation(runtime, delivery, "wiki.map"):
+        return _execute_map(runtime, delivery, ensure_owned=ensure_owned)
+
+
+def _execute_map(runtime, delivery, *, ensure_owned):
     work = prepare_map(runtime, delivery, ensure_owned)
     if "pending" not in work and not work.get("reuse"):
         snapshot, draft = work["snapshot"], work["draft"]
@@ -267,14 +278,19 @@ def _execute_reduce(runtime, kb_id, page_id, *, redelivered=False):
             )
             if snapshot is None:
                 return None
-            model = (
-                make_model(runtime, snapshot)
-                if (snapshot["sources"] and snapshot["page_type"] != "summary")
-                else None
-            )
-            result = generate_page(model, snapshot)
-            ensure_owned()
-            return transaction(runtime, pages.commit_reduce, snapshot, result)
+            with wiki_observation(runtime, snapshot, "wiki.reduce"):
+                model = (
+                    make_model(runtime, snapshot)
+                    if (snapshot["sources"] and snapshot["page_type"] != "summary")
+                    else None
+                )
+                result = generate_page(model, snapshot)
+                ensure_owned()
+                committed = transaction(runtime, pages.commit_reduce, snapshot, result)
+                published = committed and committed["status"] == "ready"
+                note(result="published" if published else "skipped",
+                     outputs={"生成页数": 1 if published else 0})
+                return committed
     except Exception as exc:
         # The failure handler uses this version only for fencing, never model input/output.
         if snapshot is not None:

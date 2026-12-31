@@ -252,10 +252,18 @@ class GrpcAsyncInvokeTransport(AsyncInvokeTransport):
             call.cancel()
 
     async def call(self, request: InvokeRequest, target: InvokeTarget) -> Any:
+        result, _ = await self._call_with_usage(request, target)
+        return result
+
+    async def _call_with_usage(
+        self, request: InvokeRequest, target: InvokeTarget
+    ) -> tuple[Any, InvokeUsageFrame | None]:
+        """保留本次非流式调用的可选用量帧，不混入业务响应。"""
         call = await self._open(request, target, stream=False)
         sequence = _Sequence()
         has_result = False
         result: Any = None
+        usage = None
         try:
             while True:
                 frame = await self._read(call)
@@ -279,12 +287,14 @@ class GrpcAsyncInvokeTransport(AsyncInvokeTransport):
                         )
                     result = decoded.data
                     has_result = True
+                elif isinstance(decoded, InvokeUsageFrame):
+                    usage = decoded
                 elif isinstance(decoded, InvokeDoneFrame):
                     if not has_result:
                         raise RemoteInvokeProtocolError(
                             "done frame arrived before the result frame"
                         )
-                    return result
+                    return result, usage
         except (asyncio.CancelledError, GeneratorExit):
             STREAM_CANCELLED.labels(self._target_name, "client").inc()
             raise
@@ -382,10 +392,18 @@ class GrpcSyncInvokeTransport(SyncInvokeTransport):
             call.cancel()
 
     def call(self, request: InvokeRequest, target: InvokeTarget) -> Any:
+        result, _ = self._call_with_usage(request, target)
+        return result
+
+    def _call_with_usage(
+        self, request: InvokeRequest, target: InvokeTarget
+    ) -> tuple[Any, InvokeUsageFrame | None]:
+        """与异步实现一致，用量只属于本次 RPC，不能挂在共享连接上。"""
         call = self._open(request, target, stream=False)
         sequence = _Sequence()
         has_result = False
         result: Any = None
+        usage = None
         try:
             while True:
                 frame = self._read(call)
@@ -405,12 +423,14 @@ class GrpcSyncInvokeTransport(SyncInvokeTransport):
                         )
                     result = decoded.data
                     has_result = True
+                elif isinstance(decoded, InvokeUsageFrame):
+                    usage = decoded
                 elif isinstance(decoded, InvokeDoneFrame):
                     if not has_result:
                         raise RemoteInvokeProtocolError(
                             "done frame arrived before the result frame"
                         )
-                    return result
+                    return result, usage
         finally:
             call.cancel()
 

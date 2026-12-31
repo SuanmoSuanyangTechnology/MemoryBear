@@ -9,6 +9,8 @@ from sqlalchemy.exc import InterfaceError, OperationalError
 from sqlalchemy.exc import TimeoutError as DatabaseTimeoutError
 
 from ...models.owned.wiki import utcnow
+from ...processing.links import wiki_observation
+from ...processing.telemetry import note
 from ...rag.wiki.config import PAGE_QUEUE, PAGE_TASK, WikiDeferred, WikiError, WikiSuperseded
 from ...rag.wiki.diagnostics import diagnostic_json, exception_details
 from ...rag.wiki.pipeline import generate_page
@@ -123,52 +125,61 @@ def _run_claimed(runtime, message, seen, deadline, owned):
             )
 
     delay = 0
-    try:
-        while True:
-            seen, snapshot = transaction(runtime, deliveries.read_attempt, message)
-            check_deadline()
-            model = None
-            if snapshot and snapshot["sources"] and snapshot["page_type"] != "summary":
-                model = make_model(runtime, snapshot)
-                model.before_request, model.check_deadline = before_request, check_deadline
-            result = generate_page(model, snapshot) if snapshot else None
-            owned()
-            try:
-                result, successor = transaction(
-                    runtime, deliveries.commit, message, seen, snapshot, result
-                )
-                break
-            except WikiDeferred as exc:
-                if exc.code not in {
-                    "WIKI_CAS_CONFLICT",
-                    "WIKI_INPUT_CHANGED",
-                    "WIKI_PARTICIPANT_CHANGED",
-                }:
-                    raise
-                if not transaction(
-                    runtime, deliveries.retry_cas, message, settings.kb_wiki_cas_retries
-                ):
-                    raise WikiError("WIKI_CAS_BUDGET_EXHAUSTED", retryable=False) from exc
-                logger.info("Wiki 页面发生版本冲突，将重新读取素材 kb_id=%s page_id=%s "
-                            "delivery_id=%s attempt_id=%s reason=%s",
-                            message["kb_id"], message["page_id"], message["delivery_id"],
-                            message["attempt_id"], exc.code)
-    except WikiSuperseded:
-        raise
-    except Exception as exc:
-        error = exc if isinstance(exc, WikiError) else WikiError("WIKI_EXECUTION_FAILED")
-        if isinstance(exc, SoftTimeLimitExceeded) or utcnow() >= deadline:
-            error = WikiError("WIKI_PAGE_TIME_EXHAUSTED", retryable=False)
-        snapshot = getattr(exc, "wiki_snapshot", snapshot)
-        error.diagnostics = {**exception_details(exc), **message, "error_code": error.code}
-        logger.error("Wiki 页面生成失败 %s", diagnostic_json(error.diagnostics))
-        successor, delay = transaction(
-            runtime, deliveries.fail, message, seen, snapshot, error, settings
-        )
-        status = "retry_wait" if delay else "failed"
-        if successor and successor["delivery_id"] != message["delivery_id"]:
-            status = "superseded"
-        result = {"status": status, "error_code": error.code}
+    with ExitStack() as calls:
+        try:
+            while True:
+                seen, snapshot = transaction(runtime, deliveries.read_attempt, message)
+                check_deadline()
+                calls.enter_context(wiki_observation(runtime, snapshot, "wiki.reduce"))
+                model = None
+                if snapshot and snapshot["sources"] and snapshot["page_type"] != "summary":
+                    model = make_model(runtime, snapshot)
+                    model.before_request, model.check_deadline = before_request, check_deadline
+                result = generate_page(model, snapshot) if snapshot else None
+                owned()
+                try:
+                    result, successor = transaction(
+                        runtime, deliveries.commit, message, seen, snapshot, result
+                    )
+                    published = result and result["status"] == "ready"
+                    note(result="published" if published else "skipped",
+                         outputs={"生成页数": 1 if published else 0})
+                    break
+                except WikiDeferred as exc:
+                    if exc.code not in {
+                        "WIKI_CAS_CONFLICT",
+                        "WIKI_INPUT_CHANGED",
+                        "WIKI_PARTICIPANT_CHANGED",
+                    }:
+                        raise
+                    if not transaction(
+                        runtime, deliveries.retry_cas, message, settings.kb_wiki_cas_retries
+                    ):
+                        raise WikiError("WIKI_CAS_BUDGET_EXHAUSTED", retryable=False) from exc
+                    note(result="retry", code=exc.code)
+                    calls.close()
+                    logger.info("Wiki 页面发生版本冲突，将重新读取素材 kb_id=%s page_id=%s "
+                                "delivery_id=%s attempt_id=%s reason=%s",
+                                message["kb_id"], message["page_id"], message["delivery_id"],
+                                message["attempt_id"], exc.code)
+        except WikiSuperseded:
+            raise
+        except Exception as exc:
+            error = exc if isinstance(exc, WikiError) else WikiError("WIKI_EXECUTION_FAILED")
+            if isinstance(exc, SoftTimeLimitExceeded) or utcnow() >= deadline:
+                error = WikiError("WIKI_PAGE_TIME_EXHAUSTED", retryable=False)
+            snapshot = getattr(exc, "wiki_snapshot", snapshot)
+            error.diagnostics = {**exception_details(exc), **message, "error_code": error.code}
+            logger.error("Wiki 页面生成失败 %s", diagnostic_json(error.diagnostics))
+            successor, delay = transaction(
+                runtime, deliveries.fail, message, seen, snapshot, error, settings
+            )
+            status = "retry_wait" if delay else "failed"
+            if successor and successor["delivery_id"] != message["delivery_id"]:
+                status = "superseded"
+            note(result={"retry_wait": "retry", "failed": "failure"}.get(status, "superseded"),
+                 code=error.code, exc=exc)
+            result = {"status": status, "error_code": error.code}
     return result, successor, delay
 
 

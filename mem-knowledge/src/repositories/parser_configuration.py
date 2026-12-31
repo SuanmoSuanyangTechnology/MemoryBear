@@ -4,7 +4,7 @@ from collections.abc import Callable
 from typing import Any, cast
 from uuid import UUID
 
-from sqlalchemy import inspect, or_, select, update
+from sqlalchemy import and_, inspect, or_, select, update
 from sqlalchemy.exc import StatementError
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import Session
@@ -13,6 +13,7 @@ from ..errors import KnowledgeError
 from ..models.owned import (
     Document,
     DocumentParserConfig,
+    DocumentProcessingRun,
     Knowledge,
     KnowledgeParserConfig,
     KnowledgeShare,
@@ -222,7 +223,7 @@ class ParserConfigurationRepository:
         current: DocumentConfiguration, knowledge: KnowledgeConfiguration,
         proposed: DocumentConfiguration, *, confirm_group: bool = True,
     ) -> bool:
-        """只更新仍归属原库的空闲文档，失败批次允许换模型后重试。"""
+        """来源已封口或本轮仅预留尚未发布时，允许修改重解析配置。"""
         try:
             # 旧版占位首次确认时先以库版本做条件更新，避免拿到文档锁后再回写库。
             if confirm_group and knowledge.chunk_method is None and (
@@ -252,8 +253,17 @@ class ParserConfigurationRepository:
                     Document.kb_id == owner.id,
                     Document.updated_at == document.updated_at,
                     Document.chunks_delete_requested_at.is_(None),
-                    Document.run != 1,
-                    or_(Document.active_batch_id.is_(None), Document.progress < 0),
+                    or_(
+                        and_(Document.run != 1,
+                             or_(Document.active_batch_id.is_(None), Document.progress < 0)),
+                        and_(Document.active_batch_id.is_(None),
+                             Document.last_completed_batch_id.is_not(None)),
+                        and_(Document.active_batch_mode == "replace",
+                             Document.active_batch_sealed_at.is_not(None)),
+                        and_(Document.run == 0, Document.progress == 0,
+                             Document.active_batch_mode == "replace",
+                             Document.active_batch_id == document.active_batch_id),
+                    ),
                     select(Knowledge.id).where(
                         Knowledge.id == owner.id,
                         Knowledge.workspace_id == owner.workspace_id,
@@ -271,6 +281,16 @@ class ParserConfigurationRepository:
             )
             if changed is None:
                 return False
+            # 在原文档条件更新取得写权限后读取最新发布状态，避免与发布者交错。
+            if document.active_batch_id and document.run == 0 and document.progress <= 0:
+                task = self.session.scalar(
+                    select(DocumentProcessingRun.task_status).where(
+                        DocumentProcessingRun.document_id == changed,
+                        DocumentProcessingRun.source_batch_id == document.active_batch_id,
+                    )
+                )
+                if task == "dispatch_unknown" or (document.progress == 0 and task != "reserved"):
+                    return False
             # 同步核对旧写入口更新的配置和库默认值，冲突时由调用方回滚。
             self.session.refresh(owner)
             if self.get_document(changed) != current or knowledge_configuration(owner) != knowledge:

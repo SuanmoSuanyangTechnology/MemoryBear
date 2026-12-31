@@ -12,6 +12,7 @@ from sqlalchemy.orm import lazyload
 from ..application.runtime import ProcessRuntime
 from ..models.owned import Document, Knowledge, WikiDocumentState
 from ..parser_configuration import to_runtime
+from ..processing.state import graph_event
 from ..rag.knowledge_graph import GraphPipeline, is_graph_enabled, resolve_graph_pipeline
 from ..rag.wiki.config import WikiError
 from ..repositories.chunks import database_now, document_for_update
@@ -82,11 +83,16 @@ def _handoff_retry_notice(
         logger.exception("未能更新 Wiki 重试提示 document_id=%s", document_id)
 
 
-def acknowledge_handoff(runtime, document_id: uuid.UUID, batch: str, sink: str) -> None:
+def acknowledge_handoff(
+    runtime, document_id: uuid.UUID, batch: str, sink: str, *, skipped: bool = False,
+) -> None:
     with runtime.database.sync_session() as db, db.begin():
         document = document_for_update(db, document_id)
         if _matching(document, batch, sink):
             if sink == "graph":
+                graph_event(
+                    db, document.kb_id, document_id, batch, "skipped" if skipped else "succeeded",
+                )
                 document.graph_source_batch_id = batch
             else:
                 document.progress_msg = update_retry(
@@ -164,7 +170,7 @@ def resume_handoffs(runtime: ProcessRuntime) -> None:
             try:
                 if sink == "graph":
                     if graph_config(runtime, kb) is None:
-                        acknowledge_handoff(runtime, doc, batch, sink)
+                        acknowledge_handoff(runtime, doc, batch, sink, skipped=True)
                         continue
                     TaskDispatcher(runtime=runtime).send_sync(
                         GRAPH_TASK,

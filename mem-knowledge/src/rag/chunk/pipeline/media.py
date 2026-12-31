@@ -5,6 +5,7 @@ from __future__ import annotations
 from pathlib import Path
 
 from ....errors.model_errors import ModelFailure, ModelRole, model_error
+from ....processing.recorder import media_call
 from ..context import ChunkContext, ParseResult
 from ..postprocessor import ZERO_WIDTH_TRANSLATION
 from .base import ChunkPipeline
@@ -60,7 +61,8 @@ class AudioChunkPipeline(ChunkPipeline):
         if ctx.callback:
             ctx.callback(0.1, "Use media model to transcribe audio.")
         # 模型按构造时绑定的 URL 读取原件，无需再写本地临时文件。
-        text, _ = ctx.vision_model.transcription(ctx.filename)
+        with media_call(blocking=True):
+            text, _ = ctx.vision_model.transcription(ctx.filename)
         return _media_text(ctx, text, ModelRole.AUDIO_TRANSCRIPTION, "Finish audio transcription.")
 
 
@@ -70,9 +72,10 @@ class PictureVideoChunkPipeline(ChunkPipeline):
             raise ValueError("不支持的视频格式")
         if ctx.vision_model is None:
             raise RuntimeError("video2text model config is unavailable")
-        text, _ = ctx.vision_model.chat(
-            system="", history=[], gen_conf={}, video_bytes=ctx.binary, filename=ctx.filename,
-        )
+        with media_call(blocking=True):
+            text, _ = ctx.vision_model.chat(
+                system="", history=[], gen_conf={}, video_bytes=ctx.binary, filename=ctx.filename,
+            )
         return _media_text(ctx, text, ModelRole.VIDEO_UNDERSTANDING, "Finish video transcription.")
 
 

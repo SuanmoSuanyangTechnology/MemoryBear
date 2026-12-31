@@ -6,7 +6,7 @@ from typing import Any
 
 from PIL import Image
 
-from .token_utils import num_tokens_from_string
+from .token_utils import num_tokens_from_string, split_chunk_text
 
 ALL_CODECS = (
     "utf-8",
@@ -253,14 +253,17 @@ def naive_merge(
 
     delimiters = get_delimiters(delimiter)
     for section, position in sections:
-        if num_tokens_from_string(section) < chunk_token_num:
+        if not delimiters or num_tokens_from_string(section) < chunk_token_num:
             add_chunk(f"\n{section}", position)
             continue
-        for subsection in re.split(f"({delimiters})", section, flags=re.DOTALL):
-            if re.match(f"^{delimiters}$", subsection):
-                continue
-            add_chunk(f"\n{subsection}", position)
-    return chunks
+        parts = re.split(delimiters, section, flags=re.DOTALL)
+        if not any(part.strip() for part in parts):
+            parts = [section]
+        for subsection in parts:
+            if subsection:
+                add_chunk(f"\n{subsection}", position)
+    # 无分隔符的长段和合并后的片段仍可能超限。
+    return [part for chunk in chunks for part in split_chunk_text(chunk, chunk_token_num)]
 
 
 def concat_img(first: Any, second: Any):

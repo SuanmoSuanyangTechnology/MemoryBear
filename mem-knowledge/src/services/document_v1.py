@@ -20,6 +20,7 @@ from ..errors import KnowledgeError
 from ..models.owned import Document, Knowledge, PermissionType
 from ..parser_configuration import DocumentConfiguration, Scope, from_api, new_configuration, to_api
 from ..parser_configuration.api import configuration_error
+from ..parser_configuration.characters import CHARACTER_EXTENSION
 from ..parser_configuration.conversion import get_path
 from ..parser_configuration.entities import ConfigurationError, KnowledgeConfiguration
 from ..repositories.document import DocumentBatchScope
@@ -189,6 +190,9 @@ async def update_document(
 
 def document_preset(knowledge: KnowledgeConfiguration) -> DocumentConfiguration:
     values = new_configuration(Scope.DOCUMENT).model_dump()
+    values["extras"] = {
+        CHARACTER_EXTENSION: deepcopy(knowledge.extras[CHARACTER_EXTENSION])
+    } if CHARACTER_EXTENSION in knowledge.extras else {}
     for name in values.keys() - {"extras"}:
         if hasattr(knowledge, name):
             values[name] = deepcopy(getattr(knowledge, name))
@@ -322,7 +326,9 @@ def processing_status(result: shared.ParseDispatchResult) -> tuple[str, str | No
             task_id = str(parsed) if parsed.int else None
         except (ValueError, TypeError, AttributeError):
             pass
-    if result.error is not None:
+    if result.publication == "unknown":
+        status = "dispatch_unknown"
+    elif result.error is not None:
         status = (
             "dispatch_failed"
             if result.publication in {"not_attempted", "not_published"}

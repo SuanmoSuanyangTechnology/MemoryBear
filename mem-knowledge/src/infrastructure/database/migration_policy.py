@@ -33,6 +33,8 @@ KNOWLEDGE_TABLE_NAMES = (
         "knowledge_parser_configs",
         "document_parser_configs",
         "chunks",
+        "document_processing_runs",
+        "document_processing_stages",
         "qa_settings",
         "qa_entries",
         "qa_jobs",

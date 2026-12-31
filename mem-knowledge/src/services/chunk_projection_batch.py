@@ -18,6 +18,9 @@ from ..errors.mapping import (
 )
 from ..integrations.model.errors import ModelInvokeFailedError
 from ..models.owned import Chunk, Document
+from ..processing.links import record_index_receipts
+from ..processing.state import index_receipts
+from ..processing.telemetry import index_write, note
 from ..rag.vdb.snapshot import iter_snapshot, require_complete
 from ..repositories.chunks import (
     Claim,
@@ -98,19 +101,25 @@ def write_operations(runtime, profile, operations, sample, valid_keys):
             payload.extend(ops)
     if not payload:
         return {}
-    items = client.bulk(operations=payload, refresh="wait_for")["items"]
-    if len(items) != len(owners):
-        raise ProjectionError("ES Bulk 回执条数不一致")
-    errors = {}
-    for key, item in zip(owners, items, strict=True):
-        result = item["index"]
-        try:
-            require_complete(result, "chunk_bulk")
-        except RuntimeError:
-            errors[key] = "incomplete_shards"
-        if not 200 <= result["status"] < 300 or result.get("error"):
-            reason = (result.get("error") or {}).get("type", "unknown")
-            errors[key] = f"bulk {result['status']} {reason}"[:256]
+    with index_write(len(owners)) as write:
+        items = client.bulk(operations=payload, refresh="wait_for")["items"]
+        if len(items) != len(owners):
+            raise ProjectionError("ES Bulk 回执条数不一致")
+        errors = {}
+        for key, item in zip(owners, items, strict=True):
+            result = item["index"]
+            try:
+                require_complete(result, "chunk_bulk")
+            except RuntimeError:
+                errors[key] = "incomplete_shards"
+            if not 200 <= result["status"] < 300 or result.get("error"):
+                reason = (result.get("error") or {}).get("type", "unknown")
+                errors[key] = f"bulk {result['status']} {reason}"[:256]
+        if write and errors:
+            write.record(
+                result="partial_failure" if len(errors) < len(valid) else "failure",
+                code="KB_INDEX_WRITE_FAILED", outputs={"失败数": len(errors)},
+            )
     return errors
 
 
@@ -203,6 +212,7 @@ def project_group(
         if api_loop is not None or not model_admission_denied(exc):
             raise
         terminal = True
+        note(exc=exc)
         detail = json.dumps({"model_message": model_progress_reason(exc)}, ensure_ascii=False)
         errors = {c.data.chunk_id: detail for c in reserved}
     else:
@@ -215,6 +225,7 @@ def project_group(
                     runtime.elasticsearch.sync_client(), group.index, first, keys, errors
                 )
         except (ApiError, TransportError, RuntimeError) as exc:
+            note(exc=exc)
             # 成批断网不能触发同一轮按条重发。保留版本与位置，下轮整批幂等重试。
             errors = {c.data.chunk_id: type(exc).__name__ for c in reserved}
     # 旧版新增按整批确认。部分失败由请求方撤回，不能先结算成功的子集。
@@ -236,5 +247,8 @@ def project_group(
             else:
                 settle_count(doc, row)
         db.flush()
+        index_receipts(db, doc, (row for row, _, _ in owned))
         complete_batch(db, doc)
+        statuses = [row.index_status for row, _, _ in owned]
+    record_index_receipts(statuses)
     return not errors and len(owned) == len(claims)

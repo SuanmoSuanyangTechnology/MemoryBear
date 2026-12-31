@@ -1,7 +1,7 @@
 from dataclasses import dataclass
 
 from ..delimiters import split_by_delimiters
-from ..token_utils import get_encoder, num_tokens_from_string
+from ..token_utils import num_tokens_from_string, split_characters, split_chunk_text
 
 DEFAULT_TEXT_SEPARATORS = ["\n\n", "\n", "。", "；", " ", ""]
 
@@ -13,7 +13,10 @@ class TextSplitUnit:
 
 
 class TextMerger:
-    def __init__(self, separators: list[str] | None = None):
+    def __init__(self, separators: list[str] | None = None, *, characters: bool = False):
+        self.characters = characters
+        self.measure = len if characters else num_tokens_from_string
+        self.split = split_characters if characters else split_chunk_text
         self.separators = separators or DEFAULT_TEXT_SEPARATORS
 
     def merge(
@@ -33,6 +36,9 @@ class TextMerger:
                 if self._within_limit(segment, limit):
                     chunks.append(segment)
                     continue
+                if self.characters and overlap_tokens:
+                    chunks.extend(split_characters(segment, limit, overlap_tokens))
+                    continue
                 split_units = self._split_recursive(segment, limit, 0)
                 chunks.extend(self._merge_split_units(split_units, limit, overlap_tokens))
         return chunks
@@ -41,7 +47,6 @@ class TextMerger:
         limit = max(int(token_num), 1)
         units = self.split_recursive_units(text, limit)
         chunks = self._merge_split_units(units, limit, 0)
-        self._ensure_strict_limit(chunks, limit)
         return chunks
 
     def split_recursive_units(
@@ -54,15 +59,15 @@ class TextMerger:
         """Return recursive split units without packing or overlap."""
         limit = max(int(token_num), 1)
         if not split_top_level or not self.separators:
-            return self._split_recursive(text, limit, 0, strict=True)
+            return self._split_recursive(text, limit, 0)
 
         separator = self.separators[0]
         if not separator:
-            return self._split_recursive(text, limit, 0, strict=True)
+            return self._split_recursive(text, limit, 0)
 
         parts = self._split_with_separator(text, separator)
         if len(parts) <= 1:
-            return self._split_recursive(text, limit, 0, strict=True)
+            return self._split_recursive(text, limit, 0)
 
         units: list[TextSplitUnit] = []
         for index, part in enumerate(parts):
@@ -73,16 +78,12 @@ class TextMerger:
                     limit,
                     1,
                     prefix,
-                    strict=True,
                 )
             )
         return units
 
     def hard_split(self, text: str, token_num: int) -> list[str]:
-        limit = max(int(token_num), 1)
-        chunks = self._strict_hard_split(text, limit)
-        self._ensure_strict_limit(chunks, limit)
-        return chunks
+        return self.split(text, max(int(token_num), 1))
 
     def _extract_strings(self, value: str | list) -> list[str]:
         if isinstance(value, str):
@@ -100,7 +101,6 @@ class TextMerger:
         limit: int,
         separator_index: int,
         prefix: str = "",
-        strict: bool = False,
     ) -> list[TextSplitUnit]:
         if not text or not text.strip():
             return []
@@ -111,10 +111,9 @@ class TextMerger:
             self.separators[separator_index] if separator_index < len(self.separators) else ""
         )
         if separator == "":
-            hard_split = self._strict_hard_split if strict else self._hard_split
             return [
                 TextSplitUnit(text=chunk, prefix=prefix if index == 0 else "")
-                for index, chunk in enumerate(hard_split(text, limit))
+                for index, chunk in enumerate(self.split(text, limit))
             ]
 
         parts = self._split_with_separator(text, separator)
@@ -124,7 +123,6 @@ class TextMerger:
                 limit,
                 separator_index + 1,
                 prefix,
-                strict,
             )
 
         result: list[TextSplitUnit] = []
@@ -138,7 +136,6 @@ class TextMerger:
                     limit,
                     separator_index + 1,
                     unit_prefix,
-                    strict,
                 )
             )
         return result
@@ -181,11 +178,11 @@ class TextMerger:
                     total > overlap
                     or not self._within_limit(self._join_units([*current_doc, split_unit]), limit)
                 ):
-                    total -= num_tokens_from_string(current_doc[0].text)
+                    total -= self.measure(current_doc[0].text)
                     current_doc = current_doc[1:]
 
             current_doc.append(split_unit)
-            total += num_tokens_from_string(split_unit.text)
+            total += self.measure(split_unit.text)
 
         if current_doc:
             docs.append(self._join_units(current_doc))
@@ -210,63 +207,5 @@ class TextMerger:
             return 0
         return min(value, max(limit - 1, 0))
 
-    def _hard_split(self, text: str, limit: int) -> list[str]:
-        encoder = get_encoder()
-        tokens = encoder.encode(text)
-        chunks: list[str] = []
-        start = 0
-
-        def find_decodable_boundary(begin: int, end: int, step: int) -> tuple[int, str] | None:
-            while begin < end <= len(tokens):
-                try:
-                    return end, encoder.decode(tokens[begin:end], errors="strict")
-                except UnicodeDecodeError:
-                    end += step
-            return None
-
-        while start < len(tokens):
-            end = min(start + limit, len(tokens))
-            boundary = find_decodable_boundary(start, end, -1)
-            if boundary is None:
-                boundary = find_decodable_boundary(start, min(start + limit + 1, len(tokens)), 1)
-            if boundary is None:
-                raise RuntimeError(
-                    f"Unable to find a valid UTF-8 boundary from token index {start}."
-                )
-
-            end, chunk = boundary
-            chunks.append(chunk)
-            start = end
-
-        return chunks
-
-    def _strict_hard_split(self, text: str, limit: int) -> list[str]:
-        encoder = get_encoder()
-        tokens = encoder.encode(text)
-        chunks: list[str] = []
-        start = 0
-
-        while start < len(tokens):
-            end = min(start + limit, len(tokens))
-            chunk = None
-            while end > start:
-                try:
-                    chunk = encoder.decode(tokens[start:end], errors="strict")
-                    break
-                except UnicodeDecodeError:
-                    end -= 1
-            if chunk is None:
-                raise ValueError(f"Structured content cannot fit within token limit {limit}.")
-            chunks.append(chunk)
-            start = end
-
-        return chunks
-
-    @staticmethod
-    def _ensure_strict_limit(chunks: list[str], limit: int) -> None:
-        if any(num_tokens_from_string(chunk) > limit for chunk in chunks):
-            raise ValueError(f"Structured content cannot fit within token limit {limit}.")
-
-    @staticmethod
-    def _within_limit(text: str, limit: int) -> bool:
-        return num_tokens_from_string(text) <= limit
+    def _within_limit(self, text: str, limit: int) -> bool:
+        return self.measure(text) <= limit

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import threading
-from collections.abc import AsyncIterator, Iterator
+from collections.abc import AsyncIterator, Callable, Iterator
 from contextlib import asynccontextmanager, contextmanager
 
 from sqlalchemy import Connection, Engine, create_engine, text
@@ -33,6 +33,7 @@ class DatabaseManager:
         self._sync_session_factory: sessionmaker[Session] | None = None
         self._async_session_factory: async_sessionmaker[AsyncSession] | None = None
         self._lock = threading.RLock()
+        self.on_session_open: Callable[[Session], None] | None = None
 
     @property
     def has_sync_engine(self) -> bool:
@@ -113,6 +114,8 @@ class DatabaseManager:
     def sync_session(self) -> Iterator[Session]:
         session = self._get_sync_session_factory()()
         try:
+            if self.on_session_open:
+                self.on_session_open(session)
             yield session
         finally:
             if session.in_transaction():
@@ -123,6 +126,8 @@ class DatabaseManager:
     async def async_session(self) -> AsyncIterator[AsyncSession]:
         async with self._get_async_session_factory()() as session:
             try:
+                if self.on_session_open:
+                    self.on_session_open(session.sync_session)
                 yield session
             except Exception:
                 await session.rollback()

@@ -10,6 +10,8 @@ from pydantic import WrapValidator
 from ...application.runtime import ProcessRuntime
 from ...errors import KnowledgeError
 from ...parser_configuration.options import configuration_options
+from ...processing.observations import supplement
+from ...processing.query import append_states, document_trace
 from ...repositories.reference import ReferenceRepository
 from ...services import document as document_service
 from ...services import document_v1 as document_v1_service
@@ -21,6 +23,7 @@ from ..dependencies import (
     get_runtime,
     get_source,
     is_manager_request,
+    manager_principal,
     supports_qa_libraries,
 )
 from ..error_handlers import request_locale
@@ -36,6 +39,7 @@ from ..schemas.chunk import KnowledgeRetrievalSource
 from ..schemas.common import SuccessEnvelope, success
 from ..schemas.knowledge import project_public_knowledge_data
 from ..schemas.knowledge_v1 import KnowledgeCreate, KnowledgePatch, KnowledgeStatusPatch
+from ..schemas.processing import DocumentTrace
 from ..schemas.qa_entries import QA_DEFAULTS
 from .knowledge import dispatch_knowledge_update
 
@@ -296,11 +300,40 @@ async def list_documents(
             created_at_start=created_at_start, created_at_end=created_at_end,
             project=partial(document_v1_service.document_to_data, locale=request_locale(request)),
         )
+        if is_manager_request(request):
+            await append_states(db, principal, kb_id, items)
         return success({
             "items": items,
             "page": {"page": page, "pagesize": pagesize, "total": total,
                      "hasnext": page * pagesize < total},
         })
+
+
+@router.get(
+    "/{kb_id}/documents/{document_id}/trace",
+    response_model=SuccessEnvelope[DocumentTrace],
+    dependencies=[Depends(KNOWLEDGE_READ)],
+)
+async def get_document_trace(
+    request: Request,
+    kb_id: UUID,
+    document_id: UUID,
+    principal: Annotated[Principal, Depends(manager_principal)],
+    runtime: Annotated[ProcessRuntime, Depends(get_runtime)],
+) -> dict[str, Any]:
+    """读取当前文档最新解析轮次，不接受外部指定的 Trace ID。"""
+    check_query(request, set())
+    async with runtime.database.async_session() as db:
+        await document_v1_service.require_knowledge(db, kb_id, principal)
+        workspace = await ReferenceRepository.get_workspace(db, principal.workspace_id)
+        if workspace is None or workspace.tenant_id != principal.tenant_id:
+            raise KnowledgeError.from_code("KB_KNOWLEDGE_NOT_FOUND")
+        document = await document_service.get_document(db, document_id, principal, kb_id)
+        if document is None:
+            raise KnowledgeError.from_code("KB_DOCUMENT_NOT_FOUND")
+        result, trace_id = await document_trace(db, principal, kb_id, document_id)
+    await supplement(runtime.document_telemetry, trace_id, result)
+    return success(result)
 
 
 @router.patch(

@@ -12,6 +12,8 @@ from datetime import timedelta
 from threading import BoundedSemaphore
 
 from ...integrations.model.usage_context import bind_usage_context
+from ...processing.links import wiki_observation
+from ...processing.telemetry import note
 from ...rag.wiki.config import BATCH_TASK, MAP_QUEUE, WikiDeferred, WikiError, WikiSuperseded
 from ...rag.wiki.diagnostics import diagnostic_json, exception_details
 from ...rag.wiki.identity import normalize_topic_name, topic_identity
@@ -84,14 +86,15 @@ async def _read_batch(runtime, documents):
 
 
 def _prepare(runtime, doc, snapshot, raw, ensure, ensure_batch, slots, check_deadline):
-    if isinstance(raw, Exception):
-        raise raw
-
     def ensure_owned():
         ensure_batch()
         ensure()
 
-    with bind_usage_context("document", doc["document_id"]):
+    with bind_usage_context("document", doc["document_id"]), wiki_observation(
+        runtime, doc, "wiki.map",
+    ):
+        if isinstance(raw, Exception):
+            raise raw
         check_deadline()
         work = execution.extract_document(
             runtime, snapshot, raw, ensure_owned, slots, check_deadline=check_deadline,
@@ -399,7 +402,16 @@ def _process_batch(runtime, kb_id, docs, ensure_batch):
                 ) as ensure_directory:
                     ensure_batch()
                     context = transaction(runtime, pages.load_batch_context, kb_id)
-                    _plan_topics(runtime, planning, context, check_deadline)
+                    # 一次共享规划只记录一组模型调用，不向每份参与文档重复摊记。
+                    with wiki_observation(
+                        runtime, planning[0][0], "wiki.map", participants=[d for d, _ in planning],
+                    ):
+                        _plan_topics(runtime, planning, context, check_deadline)
+                        failures = sum(isinstance(w["plan"], Exception) for _, w in planning)
+                        note(
+                            result="partial_failure" if failures else "planned",
+                            outputs={"失败数": failures},
+                        )
                     _register_segments(
                         runtime, kb_id, planning, context["revision"],
                         ensure_batch, ensure_directory,

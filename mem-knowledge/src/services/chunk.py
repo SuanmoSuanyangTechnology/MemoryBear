@@ -30,6 +30,8 @@ from ..integrations.model.invoke_backend import ref_from_view
 from ..integrations.model.views import is_qwen3_vl_embedding_view
 from ..models.owned import Document
 from ..parser_configuration import DocumentConfiguration, to_runtime
+from ..parser_configuration.characters import character_limits
+from ..rag.chunk.limits import CHUNK_TOKEN_CEILING
 from ..rag.chunk.metadata import merge_parser_metadata
 from ..rag.chunk.token_utils import get_encoder
 from ..rag.models.chunk import DocumentChunk
@@ -221,10 +223,32 @@ def validate_chunk_length(
     chunk_type = metadata.get("chunk_type")
     if chunk_type == ChunkType.PARENT and configuration.parent_chunk_mode == "full-doc":
         return
-    limit = (
-        configuration.parent_chunk_token_num
-        if chunk_type == ChunkType.PARENT else configuration.chunk_token_num
-    )
+    characters = character_limits(configuration)
+    if characters is not None:
+        def count(text: str, meta: dict[str, Any]) -> int:
+            return len((meta.get("question") or text) if chunk_type == ChunkType.QA else text)
+
+        limit = (
+            characters.parent_max_chars if chunk_type == ChunkType.PARENT else characters.max_chars
+        )
+        if current is not None:
+            limit = max(limit, count(current.page_content, current.metadata))
+        actual = count(content, metadata)
+        if actual > limit:
+            params = {"actual_chars": actual, "max_chars": limit}
+            if item_number is not None:
+                raise KnowledgeError.from_code(
+                    "KB_BATCH_CHUNK_CHAR_LIMIT", params={**params, "item_number": item_number}
+                )
+            raise KnowledgeError.from_code("KB_CHUNK_CHAR_LIMIT", params=params)
+        if chunk_type == ChunkType.PARENT:
+            return
+        limit = CHUNK_TOKEN_CEILING
+    else:
+        limit = (
+            configuration.parent_chunk_token_num
+            if chunk_type == ChunkType.PARENT else configuration.chunk_token_num
+        )
     if current is not None:
         # 上传切分是软上限，编辑时只要不比原分块更长即允许保存
         limit = max(limit, _count_chunk_tokens(current.page_content, current.metadata))

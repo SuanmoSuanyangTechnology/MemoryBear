@@ -24,7 +24,9 @@ class JsonParser(DocumentParser):
         return sections
 
     def parse(self, ctx):
-        chunk_token_num = int(ctx.parser_config.get("chunk_token_num", 128))
+        chunk_token_num = int(
+            ctx.parser_config.get("max_chars") or ctx.parser_config.get("chunk_token_num", 128)
+        )
         parser = type(self)(chunk_token_num)
         if ctx.binary is not None:
             content = ctx.binary.decode(find_codec(ctx.binary), errors="ignore")

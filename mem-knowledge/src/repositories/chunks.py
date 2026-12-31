@@ -323,6 +323,10 @@ def settle_count(document: Document, row: Chunk) -> None:
     # 解析批次仍在完成时统一计数，避免每页索引回执都触发知识库汇总。
     if document.active_batch_id and row.batch_id == document.active_batch_id:
         return
+    # 整篇替换已经接管，旧来源的迟到成功不能计入新轮次。删除和独立编辑仍正常结算。
+    if (document.active_batch_mode == "replace" and not row.deleted
+            and row.batch_id and row.batch_id.startswith(("parse:", "qa:"))):
+        return
     desired = not row.deleted and ChunkData.from_row(row).counts
     difference = int(desired) - int(row.counted_in_document)
     if difference:
@@ -358,6 +362,7 @@ class Claim:
     deleted: bool
     recovery_only: bool
     issued: tuple[str, ...] = ()
+    batch_id: str | None = None
 
 
 def claim_chunks(
@@ -417,6 +422,7 @@ def lease_chunks(
                 row.deleted,
                 recovery,
                 tuple(row.es_issued_slots),
+                batch_id=row.batch_id,
             )
         )
     return claimed

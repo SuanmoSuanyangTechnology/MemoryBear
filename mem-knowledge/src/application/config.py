@@ -27,6 +27,29 @@ class KnowledgeSettings(BaseSettings):
     )
 
     service_name: Literal["mem-knowledge"] = "mem-knowledge"
+    kb_langfuse_enabled: bool = Field(default=False, validation_alias="KB_LANGFUSE_ENABLED")
+    # 可选观测配置无效时关闭内容采集，不能影响业务进程启动。
+    kb_langfuse_io_mode: str = Field(default="summary", validation_alias="KB_LANGFUSE_IO_MODE")
+    kb_langfuse_preview_kb_id: str = Field(
+        default="", validation_alias="KB_LANGFUSE_PREVIEW_KB_ID"
+    )
+    kb_langfuse_environment: str = Field(
+        default="", validation_alias="LANGFUSE_TRACING_ENVIRONMENT"
+    )
+    langfuse_host: str = Field(default="", validation_alias="LANGFUSE_HOST")
+    langfuse_public_key: SecretStr | None = Field(
+        default=None, validation_alias="LANGFUSE_PUBLIC_KEY",
+    )
+    langfuse_secret_key: SecretStr | None = Field(
+        default=None, validation_alias="LANGFUSE_SECRET_KEY",
+    )
+    # 仅 API 进程需要回查权限。未单独配置时沿用原项目密钥。
+    langfuse_read_public_key: SecretStr | None = Field(
+        default=None, validation_alias="LANGFUSE_READ_PUBLIC_KEY",
+    )
+    langfuse_read_secret_key: SecretStr | None = Field(
+        default=None, validation_alias="LANGFUSE_READ_SECRET_KEY",
+    )
 
     kb_knowledge_folder_max_depth: int = Field(
         default=3, ge=1, validation_alias="KB_KNOWLEDGE_FOLDER_MAX_DEPTH",
