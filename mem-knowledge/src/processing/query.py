@@ -335,7 +335,7 @@ def _wiki_children(stage: Stage, related) -> list[ProcessingStage]:
 def postprocess_stage(
     stage: Stage, related, graph: Stage | None, *, wiki_enabled: bool,
 ) -> ProcessingStage:
-    if stage.status not in OPEN_STAGES or not stage.started_at:
+    if stage.status not in OPEN_STAGES or (not stage.started_at and related is None):
         result = _stored(stage)
         result.children = [_stage(key, stage.status) for key in CHILD_STAGES]
         return result
@@ -369,6 +369,17 @@ def sealed_index_failure():
     )
 
 
+def _legacy_ingest_end(run: Run, begin: datetime | None, seconds: float | None) -> datetime | None:
+    # 旧执行器用文档的开始时间计算入库秒数，和轮次的接管时间可能相差几毫秒。
+    if not begin or begin < run.queued_at or not run.started_at or not seconds or seconds <= 0:
+        return None
+    try:
+        end = begin + timedelta(seconds=seconds)
+    except (OverflowError, ValueError):
+        return None
+    return end if run.started_at <= end <= utcnow_naive() else None
+
+
 async def _read(
     db: AsyncSession, principal: Principal, kb_id: UUID, ids: list[UUID], *, detail: bool
 ):
@@ -397,8 +408,22 @@ async def _read(
         )
     else:
         failed_receipt = case((legacy_failure, failed_chunks.exists()), else_=False)
+    # 旧索引器在同一事务中记录已完成批次并清空活动批次，但可能没有更新轮次表。
+    # 旧 Wiki 仍会改写 progress，不能用 progress == 1 或仅凭已生成分块判断成功。
+    legacy_success = and_(
+        Run.document_status == "finalizing",
+        Run.task_status == "completed",
+        Run.current_stage == "indexing",
+        Document.last_completed_batch_id == Run.source_batch_id,
+        Document.active_batch_id.is_(None),
+        Document.run == 0,
+        Document.progress >= 0,
+    )
     query = (
-        select(Run, Stage, failed_receipt)
+        select(
+            Run, Stage, failed_receipt, legacy_success,
+            Document.process_begin_at, Document.process_duration,
+        )
         .join(Document, and_(Document.id == Run.document_id, Document.kb_id == kb_id))
         .join(Stage, Stage.run_id == Run.run_id)
         .where(
@@ -412,9 +437,12 @@ async def _read(
         query = query.where(Stage.stage_code.in_(("postprocess", "graph")))
     runs, stages = {}, defaultdict(dict)
     index_failures = {}
-    for run, stage, failed in await db.execute(query):
+    completed: dict[UUID, datetime | None] = {}
+    for run, stage, failed, success, begin, seconds in await db.execute(query):
         runs[run.document_id] = run
         stages[run.document_id][stage.stage_code] = stage
+        if success and stage.stage_code == "postprocess":
+            completed[run.document_id] = _legacy_ingest_end(run, begin, seconds)
         if detail and failed is not None:
             index_failures[run.document_id] = failed
         elif not detail and failed:
@@ -433,7 +461,7 @@ async def _read(
         {
             key: run
             for key, run in runs.items()
-            if run.document_status == "completed"
+            if (run.document_status == "completed" or key in completed)
             and run.wiki_version is not None
             and stages[key]["postprocess"].status in OPEN_STAGES
         },
@@ -441,16 +469,31 @@ async def _read(
     result = {}
     for key, run in runs.items():
         main = stages[key]
+        ingest_end = completed.get(key, run.ingest_finished_at)
+        post_stage = main["postprocess"]
+        if key in completed and post_stage.status == "pending" and not post_stage.started_at:
+            # 使用临时阶段计算已有交接结果，不修改会话中的持久化对象。
+            post_status = "pending"
+            if run.wiki_version is None and "graph" not in main:
+                post_status = "disabled"
+            elif not ingest_end and key not in post:
+                post_status = "unrecorded"
+            post_stage = Stage(
+                stage_code="postprocess", started_at=ingest_end, attempt_count=0,
+                status=post_status,
+            )
         last = postprocess_stage(
-            main["postprocess"], post.get(key), main.get("graph"),
+            post_stage, post.get(key), main.get("graph"),
             wiki_enabled=run.wiki_version is not None,
         )
-        detail_code = run.status_detail
+        status = "completed" if key in completed else run.document_status
+        detail_code = None if key in completed else run.status_detail
         if key in index_failures:
+            status = "failed"
             detail_code = None
             last = _stage("postprocess", "not_run")
             last.children = [_stage(code, "not_run") for code in CHILD_STAGES]
-        elif run.document_status == "completed":
+        elif status == "completed":
             detail_code = next((
                 f"{child.code}_{outcome}"
                 for outcome in ("failed", "partial_failed")
@@ -460,13 +503,13 @@ async def _read(
             run_id=run.run_id,
             run_seq=run.run_seq,
             revision=run.revision,
-            document_status="failed" if key in index_failures else run.document_status,
-            current_stage=run.current_stage,
+            document_status=status,
+            current_stage=None if key in completed else run.current_stage,
             status_detail=detail_code,
             postprocess_status=last.status,
             postprocess_states={child.code: child.status for child in last.children},
         )
-        result[key] = run, state, main, last, index_failures.get(key)
+        result[key] = run, state, main, last, index_failures.get(key), ingest_end
     return result
 
 
@@ -504,23 +547,29 @@ async def document_trace(
         return DocumentTrace(
             server_time=to_iso_z(utcnow_naive()), stages=[_stage(key) for key in MAIN_STAGES],
         ), None
-    run, state, stages, post, failed_attempts = data[document_id]
+    run, state, stages, post, failed_attempts, ingest_end = data[document_id]
     details = PostprocessDetails()
     if (
-        run.document_status == "completed"
+        state.document_status == "completed"
         and run.wiki_version is not None
-        and post.started_at
+        and (post.started_at or run.document_status == "finalizing")
         and post.status not in {"disabled", "not_run", "unrecorded"}
     ):
         details = await _postprocess_details(db, principal, kb_id, run)
         _attach_wiki_map(post, details)
-    total_end = run.ingest_finished_at
+    total_end = ingest_end
     if post.status in (*OPEN_STAGES, "unrecorded"):
         total_end = None
     elif post.ended_at:
         total_end = datetime.fromisoformat(post.ended_at).replace(tzinfo=None)
     main = [_stored(stages[key]) for key in MAIN_STAGES[:-1]]
     error_code = run.error_code
+    if run.document_status == "finalizing" and state.document_status == "completed":
+        index = stages["indexing"]
+        if index.status in OPEN_STAGES:
+            main[MAIN_STAGES.index("indexing")] = _stage(
+                "indexing", "succeeded", index.started_at, ingest_end, index.attempt_count,
+            )
     if run.document_status == "finalizing" and state.document_status == "failed":
         error_code = "KB_INDEX_WRITE_FAILED"
         index = next(item for item in main if item.code == "indexing")
@@ -532,9 +581,9 @@ async def document_trace(
         task_status=run.task_status,
         queued_at=to_iso_z(run.queued_at),
         started_at=to_iso_z(run.started_at),
-        ingest_finished_at=to_iso_z(run.ingest_finished_at),
+        ingest_finished_at=to_iso_z(ingest_end),
         queue_duration_ms=elapsed(run.queued_at, run.started_at),
-        ingest_duration_ms=elapsed(run.started_at, run.ingest_finished_at, on_timeline=True),
+        ingest_duration_ms=elapsed(run.started_at, ingest_end, on_timeline=True),
         total_duration_ms=elapsed(run.started_at, total_end, on_timeline=True),
         error_code=error_code,
         trace_status="disabled" if not run.trace_id else "syncing",
