@@ -17,7 +17,7 @@ import asyncio
 import logging
 import threading
 import weakref
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
 from uuid import UUID
@@ -101,24 +101,161 @@ class ProfileChatModel(RemoteRedBearChatModel):
     async def call_structured(
         self, input: Any, schema: dict[str, Any] | type, **kwargs: Any
     ) -> Any:
-        """``with_structured_output`` first, repaired-JSON fallback second.
+        """Structured output first; repair the single paid response before falling back.
 
-        Same two-step contract as the API host: a provider that cannot enforce a
-        tool schema still yields a validated object, and the first failure is not
-        propagated.
+        The structured chain runs with ``include_raw=True`` so a failed or missing
+        parse is repaired from the already-returned raw message instead of paying for
+        another call. Only a provider/model-service rejection of tool calling
+        (``NotImplementedError`` or the model-service's fixed capability rejection
+        text) falls back to one prompt-only call; every other error propagates.
+
+        With ``include_raw=True`` the result is the ``raw`` / ``parsed`` /
+        ``parsing_error`` mapping (also on the ``prompt_only`` and fallback paths),
+        unless the provider does not honor ``include_raw``; otherwise the validated
+        object is returned. A parse failure after the paid call raises instead of
+        issuing a second call.
         """
 
+        include_raw = bool(kwargs.pop("include_raw", False))
         try:
-            chain = self.with_structured_output(schema, **kwargs)
-            result = await chain.ainvoke(input)
-            if result is not None:
-                return result
-        except Exception:
+            chain = self.with_structured_output(schema, include_raw=True, **kwargs)
+            outcome = await chain.ainvoke(input)
+        except Exception as exc:
+            if not _is_structured_output_rejected(exc):
+                raise
             logger.warning(
-                "call_structured: with_structured_output failed; falling back to repaired JSON",
+                "call_structured: structured output unsupported; falling back to prompt-only JSON",
             )
-        response = await self.ainvoke(input)
-        return response | StructResponse(schema)
+            return _parse_or_wrap(await self.ainvoke(input), schema, include_raw, cause=exc)
+        if isinstance(outcome, Mapping):
+            return _resolve_outcome(outcome, schema, include_raw)
+        if outcome is None:
+            logger.warning("call_structured: structured output returned no outcome")
+        return outcome
+
+
+#: model-service 拒止工具调用时使用的固定文案（model-service ``invoke_service.py``）。
+_STRUCTURED_UNSUPPORTED_MESSAGES = (
+    "模型未声明请求所需的能力",
+    "当前模型运行时不支持工具调用",
+    "tools 暂不支持",
+    "tool_choice 暂不支持",
+)
+
+
+def _is_structured_output_rejected(exc: BaseException) -> bool:
+    if isinstance(exc, NotImplementedError):
+        return True
+    text = f"{exc} {getattr(exc, 'msg', '') or ''}"
+    if not any(message in text for message in _STRUCTURED_UNSUPPORTED_MESSAGES):
+        return False
+    code = getattr(exc, "code", None)
+    if code is None:
+        return True
+    return str(code).upper() in {"1003", "INVALID_PARAMETER"}
+
+
+def _get(obj: Any, key: str) -> Any:
+    if isinstance(obj, Mapping):
+        return obj.get(key)
+    return getattr(obj, key, None)
+
+
+def _raw_text(raw: Any) -> str:
+    """Text content of a raw message (string, AIMessage or Mapping form)."""
+
+    if isinstance(raw, str):
+        return raw
+    text = _get(raw, "text")
+    if isinstance(text, str) and text:
+        return text
+    content = _get(raw, "content")
+    if isinstance(content, str):
+        return content
+    if isinstance(content, list):
+        return "".join(
+            block["text"]
+            for block in content
+            if isinstance(block, Mapping) and isinstance(block.get("text"), str)
+        )
+    return ""
+
+
+def _raw_payloads(raw: Any) -> list[Any]:
+    """Candidate payloads from one raw message; tool-call args before text.
+
+    ``with_structured_output`` binds exactly one tool (the schema), so any
+    returned tool call belongs to this schema; no name matching is needed.
+    """
+
+    payloads: list[Any] = []
+    for container in (raw, _get(raw, "additional_kwargs")):
+        for attr in ("tool_calls", "invalid_tool_calls"):
+            calls = _get(container, attr)
+            if not isinstance(calls, (list, tuple)):
+                continue
+            for call in calls:
+                args = _get(call, "args")
+                if args is None:
+                    args = _get(_get(call, "function"), "arguments")
+                if isinstance(args, (Mapping, str)) and args != "":
+                    payloads.append(args)
+    text = _raw_text(raw)
+    if text.strip():
+        payloads.append(text)
+    return payloads
+
+
+def _validate(value: Any, schema: Any) -> Any:
+    if isinstance(schema, type) and hasattr(schema, "model_validate"):
+        return schema.model_validate(value)
+    return value
+
+
+def _recover_from_raw(raw: Any, schema: Any, parsing_error: Any) -> Any:
+    error: Exception | None = parsing_error if isinstance(parsing_error, Exception) else None
+    for payload in _raw_payloads(raw):
+        try:
+            if isinstance(payload, Mapping):
+                return _validate(payload, schema)
+            return payload | StructResponse(schema)
+        except Exception as exc:
+            error = exc
+    if error is not None:
+        raise error
+    raise ValueError("structured output returned no parsable content")
+
+
+def _resolve_outcome(outcome: Mapping[str, Any], schema: Any, include_raw: bool) -> Any:
+    parsed = outcome.get("parsed")
+    parsing_error = outcome.get("parsing_error")
+    if parsed is None:
+        try:
+            parsed = _recover_from_raw(outcome.get("raw"), schema, parsing_error)
+        except Exception as exc:
+            if include_raw:
+                return {**outcome, "parsed": None, "parsing_error": parsing_error or exc}
+            raise
+    if include_raw:
+        return {**outcome, "parsed": parsed, "parsing_error": None}
+    return parsed
+
+
+def _parse_or_wrap(
+    response: Any, schema: Any, include_raw: bool, cause: BaseException | None = None
+) -> Any:
+    try:
+        parsed = _recover_from_raw(response, schema, None)
+        error: Exception | None = None
+    except Exception as exc:
+        parsed, error = None, exc
+    if include_raw:
+        return {"raw": response, "parsed": parsed, "parsing_error": error}
+    if error is not None:
+        if cause is not None:
+            raise error from cause
+        raise error
+    return parsed
 
 
 class ModelServiceManager:
